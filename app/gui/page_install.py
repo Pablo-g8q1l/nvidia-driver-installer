@@ -303,7 +303,8 @@ class InstallPage(QWidget):
         # The recommendation is computed for the first card (the most common case)
         rec = (
             recommended_driver_info(gpus[0].name, gpus[0].pci_id) if gpus
-            else {"arch": "", "legacy": None, "max_major": None}
+            else {"arch": "", "legacy": None, "max_major": None,
+                  "min_major": None}
         )
 
         # .run branches
@@ -326,6 +327,9 @@ class InstallPage(QWidget):
             if rec["legacy"]:
                 # Old card — new branches don't support it
                 text += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
+            elif rec["min_major"] and major < rec["min_major"]:
+                # New card — branches older than its architecture never knew it
+                text += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
             elif rec["max_major"] and major > rec["max_major"]:
                 # Maxwell/Pascal/Volta: branches newer than 580 dropped their
                 # support (official — 595.71.05 removed those architectures)
@@ -347,6 +351,10 @@ class InstallPage(QWidget):
                 # this star such a card would get NO recommendation at all
                 text += "  ★ " + tr("(zalecana dla Twojej karty)")
                 rec_index = self.combo_run.count()
+            elif rec["min_major"] and int(seria) < rec["min_major"]:
+                # Legacy branch older than the card's architecture — without
+                # this an RTX 50xx was offered 340.108 with no warning at all
+                text += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
             self.combo_run.addItem(text, ver)
         if rec_index >= 0:
             self.combo_run.setCurrentIndex(rec_index)
@@ -377,25 +385,58 @@ class InstallPage(QWidget):
                 self.lbl_repo_info.setText(tr("Dostępne wersje:"))
                 self.combo_repo.setVisible(True)
                 self.combo_repo.clear()
+                # RTX 50xx runs ONLY on open modules, and the list carries
+                # both variants (nvidia-driver-595 and -595-open). The open
+                # checkbox above is forced on for such a card but does not
+                # touch the package name, so the closed variant could still be
+                # picked here — a driver that does not support the card. Mark
+                # those and never preselect one; on older cards the condition
+                # is false and the list looks exactly as before.
+                blackwell = any(is_blackwell_or_newer(g.name, g.pci_id)
+                                for g in gpus)
+                wybrano = False
                 for rv in repo_versions:
+                    pakiet = rv["pakiet"]
                     wersja = str(rv.get("wersja", ""))
                     # Full driver version next to the package name, the same
                     # way the .run branches and NVK show theirs — the series
                     # in the package name can differ from what is installed
                     # (transitional metapackages point at a newer driver)
                     pelna = re.match(r"\d+\.\d", wersja) is not None
-                    label = (f"{rv['pakiet']} — {wersja}" if pelna
-                             else rv["pakiet"])
+                    label = (re.sub(r"\d+", lambda _: wersja, pakiet, count=1)
+                             if pelna else pakiet)
                     # Card-support checks follow the version actually
                     # installed, falling back to the series in the name
-                    m = re.search(r"\d+", wersja if pelna else rv["pakiet"])
-                    if rv["zalecany"]:
+                    m = re.search(r"\d+", wersja if pelna else pakiet)
+                    zamkniety = blackwell and not pakiet.endswith("-open")
+                    # Series older than the card's architecture: the repository
+                    # still carries them (Ubuntu keeps nvidia-driver-550), but
+                    # such a driver has never heard of the card
+                    zastary = bool(rec["min_major"] and m
+                                   and int(m.group(0)) < rec["min_major"])
+                    # Version first: when the series predates the card, the
+                    # module type is beside the point and both variants of the
+                    # pair should give the same reason
+                    if zastary:
+                        label += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
+                    elif zamkniety:
+                        label += "  ⚠ " + tr("(nie obsługuje RTX 50xx)")
+                    elif rv["zalecany"]:
                         label += " ★ " + tr("(zalecany)")
                     elif cap and m and int(m.group(0)) > cap:
                         label += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
-                    self.combo_repo.addItem(label, rv["pakiet"])
-                    if rv["zalecany"]:
+                    self.combo_repo.addItem(label, pakiet)
+                    if rv["zalecany"] and not zamkniety:
                         self.combo_repo.setCurrentIndex(self.combo_repo.count() - 1)
+                        wybrano = True
+                # ubuntu-drivers recommended a closed variant (or recommended
+                # nothing) on a card that needs open — fall back to the first
+                # open package on the list instead of leaving the closed one
+                if blackwell and not wybrano:
+                    for i in range(self.combo_repo.count()):
+                        if str(self.combo_repo.itemData(i)).endswith("-open"):
+                            self.combo_repo.setCurrentIndex(i)
+                            break
             elif (
                 distro and distro.family == "debian" and len(repo_versions) > 1
             ):
@@ -722,6 +763,10 @@ class InstallPage(QWidget):
         self._install_thread.sig_download.connect(self._on_download)
         self._install_thread.sig_finished.connect(self._on_finished)
         self._install_thread.start()
+
+    def is_installing(self) -> bool:
+        """Whether an installation is running right now (the window must not close)."""
+        return self._install_thread is not None and self._install_thread.isRunning()
 
     def _ask_sudo_password(self) -> str:
         """Asks for the administrator password and verifies it via sudo.

@@ -30,7 +30,23 @@ INITRAMFS_CMD = {
     ),
     "fedora": "dracut -f --regenerate-all",
     "debian": "update-initramfs -u -k all",
-    "suse": "dracut -f --regenerate-all",
+    # openSUSE with systemd-boot keeps /boot and the ESP apart: dracut writes
+    # the image to /boot, and only sdbootutil copies it into the ESP the
+    # firmware actually boots from. Without that copy the rebuilt initramfs
+    # never reaches the boot at all — the machine keeps starting from a stale
+    # image. That is not cosmetic: an image with a forced nouveau meeting the
+    # freshly installed NVIDIA driver ends in "NVRM: GPU is already bound to
+    # nouveau" and a black screen with a cursor (openSUSE Tumbleweed + RTX
+    # 5070 Ti, 2026-09-18). "mkinitrd" regenerates the initrds and creates the
+    # boot entries in one go. Conditioned on the tool being present AND
+    # systemd-boot actually being installed, so openSUSE with GRUB (no ESP
+    # entries) still takes the plain dracut path; dracut also stays as the
+    # fallback if sdbootutil fails.
+    "suse": (
+        "if command -v sdbootutil >/dev/null 2>&1 && [ -d /boot/efi/loader/entries ]; "
+        "then sdbootutil mkinitrd || dracut -f --regenerate-all; "
+        "else dracut -f --regenerate-all; fi"
+    ),
 }
 
 
@@ -92,6 +108,12 @@ def detect_distro() -> DistroInfo:
         name=osr.get("PRETTY_NAME") or osr.get("NAME", "Nieznana dystrybucja"),
         version=osr.get("VERSION_ID", ""),
         family=family,
-        ubuntu_based="ubuntu" in ids or distro_id == "linuxmint",
+        # LMDE (Linux Mint Debian Edition) also has ID=linuxmint, but
+        # ID_LIKE=debian — keying on the name alone sent it down the Ubuntu
+        # path and to nvidia-driver-XXX packages that Debian does not have.
+        # Mint's Ubuntu editions declare ID_LIKE="ubuntu debian" AND carry
+        # UBUNTU_CODENAME, so they are still recognized (Mint 22 checked);
+        # LMDE ships DEBIAN_CODENAME instead and now takes the Debian path.
+        ubuntu_based="ubuntu" in ids or bool(osr.get("UBUNTU_CODENAME")),
         supported=family in INITRAMFS_CMD,
     )

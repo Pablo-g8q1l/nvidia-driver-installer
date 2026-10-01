@@ -144,6 +144,13 @@ _EN = {
         "Installation is fully automatic. The system will ask once for the"
         " administrator password, and a reboot is recommended afterwards.",
     "Rozpocząć instalację?": "Start the installation?",
+    "Instalacja w toku": "Installation in progress",
+    "Trwa instalacja sterownika. Zamknięcie programu teraz przerwałoby ją"
+    " w połowie i mogło uszkodzić pakiety systemu. Poczekaj na jej"
+    " zakończenie.":
+        "The driver is being installed. Closing the program now would"
+        " interrupt it halfway and could damage system packages. Please wait"
+        " until it finishes.",
     "(nie obsługuje Twojej karty)": "(does not support your card)",
     "(zalecana dla Twojej karty)": "(recommended for your card)",
     "Architektura karty:": "Card architecture:",
@@ -369,6 +376,24 @@ _EN = {
     " znów je zainstaluje.":
         "The packages are not locked — the next system update will install"
         " them again.",
+    "Kontrola dotyczy tylko openSUSE i rodziny Arch":
+        "The check applies to openSUSE and the Arch family only",
+    "Sterownik z pliku .run ORAZ pakiety sterownika z pacmana ({p}) —"
+    " najbliższa aktualizacja systemu może wciągnąć nvidia-utils"
+    " i przerwać się konfliktem plików. Zainstaluj sterownik ponownie"
+    " metodą .run w tym programie — przed instalacją usunie te"
+    " pakiety.":
+        "A .run driver AND driver packages from pacman ({p}) — the next system"
+        " update may pull in nvidia-utils and abort on conflicting files."
+        " Reinstall the driver with the .run method in this program — it"
+        " removes these packages before installing.",
+    "Pakiety wymagają sterownika z pacmana ({z}) — gdy przy ich"
+    " aktualizacji pacman zapyta o dostawcę, nie wybieraj"
+    " nvidia-utils ani lib32-nvidia-utils: kolidują z plikami"
+    " sterownika .run.":
+        "Packages require a driver from pacman ({z}) — when pacman asks for a"
+        " provider while updating them, do not pick nvidia-utils or"
+        " lib32-nvidia-utils: they conflict with the .run driver's files.",
     "Blokada pakietów NVIDIA w zypperze (ochrona instalacji .run)":
         "Locking the NVIDIA packages in zypper (protects the .run install)",
     "Moduł nvidia nieaktywny — pominięto": "nvidia module inactive — skipped",
@@ -542,6 +567,10 @@ _EN = {
     "apt-get update nie powiodło się": "apt-get update failed",
     "Aktualizacja initramfs nie powiodła się": "initramfs update failed",
     "Nie udało się zapisać makra RPM": "Failed to write the RPM macro",
+    "Wyłączanie otwartych modułów jądra (makro RPMFusion)":
+        "Disabling open kernel modules (RPMFusion macro)",
+    "Repozytorium nie ma już zamkniętych modułów jądra (pakiet nvidia-dkms), a Twoja karta nie obsługuje otwartych — użyj metody .run z zalecaną wersją":
+        "The repository no longer carries closed kernel modules (the nvidia-dkms package) and your card does not support open ones — use the .run method with the recommended version",
     "Budowanie modułu jądra nie powiodło się": "Building the kernel module failed",
     "Instalacja pakietu cuda-keyring nie powiodła się":
         "Installing the cuda-keyring package failed",

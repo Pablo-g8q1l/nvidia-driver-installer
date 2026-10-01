@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tlo" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b323b"/>
+      <stop offset="1" stop-color="#171b21"/>
+    </linearGradient>
+    <linearGradient id="karta" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e9edf1"/>
+      <stop offset="1" stop-color="#b7c0c9"/>
+    </linearGradient>
+    <radialGradient id="wirnik" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#3a434d"/>
+      <stop offset="1" stop-color="#20262d"/>
+    </radialGradient>
+    <linearGradient id="znaczek" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4fd18b"/>
+      <stop offset="1" stop-color="#1f9d5c"/>
+    </linearGradient>
+  </defs>
+
+  <!-- tło -->
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="url(#tlo)"/>
+
+  <!-- śledź (blaszka mocująca) -->
+  <rect x="26" y="70" width="14" height="112" rx="3" fill="#8d98a3"/>
+  <rect x="30" y="84" width="6" height="18" rx="2" fill="#5d6770"/>
+  <rect x="30" y="112" width="6" height="18" rx="2" fill="#5d6770"/>
+
+  <!-- obudowa karty -->
+  <rect x="40" y="62" width="186" height="116" rx="16" fill="url(#karta)"/>
+  <!-- pasek akcentu -->
+  <rect x="40" y="62" width="186" height="14" rx="7" fill="#2fbf71"/>
+  <rect x="40" y="70" width="186" height="6" fill="#2fbf71"/>
+
+  <!-- dwa wentylatory -->
+  <g>
+    <circle cx="92" cy="124" r="36" fill="#1b2026"/>
+    <circle cx="92" cy="124" r="31" fill="url(#wirnik)"/>
+    <g fill="#8d98a3">
+      <path d="M92 124 C 88 106, 98 96, 110 100 C 104 108, 99 116, 92 124 Z"/>
+      <path d="M92 124 C 110 120, 120 130, 116 142 C 108 136, 100 131, 92 124 Z"/>
+      <path d="M92 124 C 96 142, 86 152, 74 148 C 80 140, 85 132, 92 124 Z"/>
+      <path d="M92 124 C 74 128, 64 118, 68 106 C 76 112, 84 117, 92 124 Z"/>
+    </g>
+    <circle cx="92" cy="124" r="8" fill="#2fbf71"/>
+  </g>
+  <g>
+    <circle cx="170" cy="124" r="36" fill="#1b2026"/>
+    <circle cx="170" cy="124" r="31" fill="url(#wirnik)"/>
+    <g fill="#8d98a3">
+      <path d="M170 124 C 166 106, 176 96, 188 100 C 182 108, 177 116, 170 124 Z"/>
+      <path d="M170 124 C 188 120, 198 130, 194 142 C 186 136, 178 131, 170 124 Z"/>
+      <path d="M170 124 C 174 142, 164 152, 152 148 C 158 140, 163 132, 170 124 Z"/>
+      <path d="M170 124 C 152 128, 142 118, 146 106 C 154 112, 162 117, 170 124 Z"/>
+    </g>
+    <circle cx="170" cy="124" r="8" fill="#2fbf71"/>
+  </g>
+
+  <!-- złącze PCIe (złote styki) -->
+  <rect x="70" y="178" width="120" height="12" rx="2" fill="#1f6b43"/>
+  <g fill="#e8b84a">
+    <rect x="76" y="180" width="6" height="10"/>
+    <rect x="86" y="180" width="6" height="10"/>
+    <rect x="96" y="180" width="6" height="10"/>
+    <rect x="106" y="180" width="6" height="10"/>
+    <rect x="116" y="180" width="6" height="10"/>
+    <rect x="136" y="180" width="6" height="10"/>
+    <rect x="146" y="180" width="6" height="10"/>
+    <rect x="156" y="180" width="6" height="10"/>
+    <rect x="166" y="180" width="6" height="10"/>
+    <rect x="176" y="180" width="6" height="10"/>
+  </g>
+
+  <!-- znaczek instalacji: strzałka w dół -->
+  <circle cx="196" cy="196" r="42" fill="#171b21"/>
+  <circle cx="196" cy="196" r="36" fill="url(#znaczek)"/>
+  <path d="M196 172 L196 206 M181 193 L196 208 L211 193" fill="none" stroke="#ffffff"
+        stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M180 218 L212 218" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
+</svg>

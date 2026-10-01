@@ -37,12 +37,36 @@ def _save_history(entries: list[dict]) -> None:
     )
 
 
+def new_log_name(ts: datetime | None = None) -> str:
+    """File name of an installation log (in LOG_DIR) for the given moment."""
+    return f"instalacja-{(ts or datetime.now()).strftime('%Y%m%d-%H%M%S')}.log"
+
+
+def open_live_log(log_name: str):
+    """Opens the log file for writing line by line during the installation.
+
+    Line-buffered, so every line reaches the disk at once — when the program
+    dies mid-installation (killed, power loss) the log up to that moment
+    survives, instead of vanishing with the in-memory copy. Returns None when
+    the file cannot be created (the installation goes on without it).
+    """
+    try:
+        ensure_dirs()
+        return open(LOG_DIR / log_name, "w", encoding="utf-8", buffering=1)
+    except OSError:
+        return None
+
+
 def add_entry(metoda: str, wersja: str, dystrybucja: str, status: str,
-              log_text: str) -> dict:
-    """Adds a history entry and saves the full log to a separate file."""
+              log_text: str, log_name: str = "") -> dict:
+    """Adds a history entry and saves the full log to a separate file.
+
+    log_name: the file already written live (open_live_log) — it gets
+    overwritten with the complete log, so the entry points at one file.
+    """
     ensure_dirs()
     ts = datetime.now()
-    log_name = f"instalacja-{ts.strftime('%Y%m%d-%H%M%S')}.log"
+    log_name = log_name or new_log_name(ts)
     log_path = LOG_DIR / log_name
     try:
         log_path.write_text(log_text, encoding="utf-8")

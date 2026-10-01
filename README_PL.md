@@ -92,18 +92,20 @@ Na Debianie / Kubuntu / Mint moduły `venv` i `ensurepip` są w osobnym pakiecie
 
 ## Gotowa binarka (bez Pythona)
 
-Jeśli wolisz nie uruchamiać ze źródeł, pobierz gotową binarkę
-`nvidia-driver-installer-linux-x86_64` z zakładki
+Jeśli wolisz nie uruchamiać ze źródeł, pobierz
+`nvidia-driver-installer-x86_64.AppImage` z zakładki
 [Releases](https://github.com/Pablo-g8q1l/nvidia-driver-installer/releases),
-nadaj jej prawo wykonywania i uruchom:
+nadaj mu prawo wykonywania i uruchom (albo kliknij dwa razy w menedżerze plików):
 
 ```bash
-chmod +x nvidia-driver-installer-linux-x86_64
-./nvidia-driver-installer-linux-x86_64
+chmod +x nvidia-driver-installer-x86_64.AppImage
+./nvidia-driver-installer-x86_64.AppImage
 ```
 
-Binarka jest zbudowana na Ubuntu 24.04 (glibc 2.39), więc działa na
-dystrybucjach z glibc 2.39 lub nowszym. Nie trzeba instalować Pythona ani PySide6.
+AppImage jest zbudowany na Linux Mint 22.3 (baza Ubuntu 24.04, glibc 2.39), więc
+działa na dystrybucjach z glibc 2.39 lub nowszym. Nie trzeba instalować Pythona
+ani PySide6. Jeśli nie startuje z powodu braku FUSE, uruchom go z opcją
+`--appimage-extract-and-run`.
 
 ---
 

@@ -92,18 +92,20 @@ offers to install it for you.
 
 ## Ready-made binary (no Python required)
 
-If you prefer not to run from source, download the ready binary
-`nvidia-driver-installer-linux-x86_64` from the
+If you prefer not to run from source, download
+`nvidia-driver-installer-x86_64.AppImage` from the
 [Releases](https://github.com/Pablo-g8q1l/nvidia-driver-installer/releases) page,
-make it executable and run it:
+make it executable and run it (or double-click it in the file manager):
 
 ```bash
-chmod +x nvidia-driver-installer-linux-x86_64
-./nvidia-driver-installer-linux-x86_64
+chmod +x nvidia-driver-installer-x86_64.AppImage
+./nvidia-driver-installer-x86_64.AppImage
 ```
 
-The binary is built on Ubuntu 24.04 (glibc 2.39), so it runs on distributions
-with glibc 2.39 or newer. No Python or PySide6 installation is required.
+The AppImage is built on Linux Mint 22.3 (Ubuntu 24.04 base, glibc 2.39), so it
+runs on distributions with glibc 2.39 or newer. No Python or PySide6 installation
+is required. If it doesn't start because FUSE is missing, run it with
+`--appimage-extract-and-run`.
 
 ---
 

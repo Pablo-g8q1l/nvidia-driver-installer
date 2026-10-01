@@ -79,6 +79,38 @@ def is_blackwell_or_newer(name: str, pci_id: str = "") -> bool:
     return _device_id_ge(pci_id, 0x2B00)
 
 
+# Ada (RTX 40xx) — recognized only to know the driver FLOOR: the 470 branch,
+# still offered on the Legacy list, does not know these dies.
+_ADA = [
+    r"\bRTX\s*40\d0\b",                 # GeForce RTX 4050-4090
+    r"\bRTX\s*\d{3,4}\s*(ADA|Ada)\b",   # RTX 2000/4000/5000 Ada (pro)
+]
+
+
+def _is_ada(name: str, pci_id: str = "") -> bool:
+    """Whether the card is Ada (between Ampere and Blackwell)."""
+    if any(re.search(p, name.upper(), re.IGNORECASE) for p in _ADA):
+        return True
+    # AD10x dies sit at 10de:2600-2aff — above Ampere (GA107 = 25a0) and
+    # below Blackwell (0x2b00, see is_blackwell_or_newer)
+    return _device_id_ge(pci_id, 0x2600) and not _device_id_ge(pci_id, 0x2B00)
+
+
+# Lowest driver series that knows a given architecture — the counterpart of
+# max_major. Without it the lists had no floor at all: a brand-new card was
+# offered every branch down to Legacy 340 (a driver from 2014) with no warning.
+# Verified against NVIDIA's own supported-products lists
+# (download.nvidia.com/XFree86/Linux-x86_64/<ver>/README/supportedchips.html,
+# checked 2026-09-17): RTX 5070 Ti (2c05) is absent from 340/390/470/550/560
+# and first appears in 570.124.04 — the 570 branch opened Blackwell support
+# with 570.86.16 (RTX 5080/5090). RTX 4090 (2684) is absent from 470, present
+# in 550; the documented first Ada branch is 520. RTX 2080 / RTX 3080 are
+# still in 470 but not in 390.
+_MIN_BLACKWELL = 570
+_MIN_ADA = 520
+_MIN_TURING = 470
+
+
 # Rules for recognizing older architectures by card name.
 # ORDER MATTERS — the patterns partially overlap (e.g. GTX 750 is Maxwell,
 # though it also matches the Kepler GTX 7xx pattern), so newer architectures
@@ -130,16 +162,27 @@ def recommended_driver_info(name: str, pci_id: str = "") -> dict:
       arch      — architecture name ("" if unrecognized)
       legacy    — required Legacy series ("470"/"390"/"340") or None
       max_major — highest supported driver series or None (= latest)
+      min_major — lowest driver series that knows the card, or None
     Heuristic based on the card name — unrecognized names are treated like new
     cards (latest driver), because that is by far the most common case.
     """
     if is_turing_or_newer(name, pci_id):
-        return {"arch": "Turing lub nowsza", "legacy": None, "max_major": None}
+        if is_blackwell_or_newer(name, pci_id):
+            min_major = _MIN_BLACKWELL
+        elif _is_ada(name, pci_id):
+            min_major = _MIN_ADA
+        else:
+            min_major = _MIN_TURING
+        return {"arch": "Turing lub nowsza", "legacy": None,
+                "max_major": None, "min_major": min_major}
     upper = name.upper()
+    # Older architectures need no floor — legacy/max_major already pin them
+    # to a branch, and every older branch still knows them.
     for arch, patterns, legacy, max_major in _ARCH_RULES:
         if any(re.search(p, upper, re.IGNORECASE) for p in patterns):
-            return {"arch": arch, "legacy": legacy, "max_major": max_major}
-    return {"arch": "", "legacy": None, "max_major": None}
+            return {"arch": arch, "legacy": legacy,
+                    "max_major": max_major, "min_major": None}
+    return {"arch": "", "legacy": None, "max_major": None, "min_major": None}
 
 
 # Names carrying no model information: a stale pci.ids database prints

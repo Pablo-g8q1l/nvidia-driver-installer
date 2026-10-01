@@ -2,8 +2,9 @@
 """Detecting available NVIDIA driver versions.
 
 Two sources:
-  1. .run files — the official NVIDIA Unix Drivers page (Production /
-     New Feature / Beta / Legacy); fallback versions when offline.
+  1. .run files — NVIDIA's driver lookup service behind the Unix Drivers
+     page (Production / New Feature / Beta / Legacy); fallback versions
+     when offline.
   2. Distribution repository — pacman / dnf / apt queries run locally,
      without administrator privileges.
 """
@@ -28,11 +29,13 @@ NVIDIA_REPO_BASE = "https://developer.download.nvidia.com/compute/cuda/repos"
 # supporting Maxwell/Pascal/Volta (official NVIDIA announcement, 2025-07) —
 # it still receives updates, unlike the frozen 470/390/340.
 FALLBACK_VERSIONS = {
-    "production": "595.84",
+    "production": "595.104.02",
     "new_feature": None,
     "beta": None,
-    "legacy": ["580.173.02", "470.256.02", "390.157", "340.108"],
+    "legacy": ["580.178.04", "470.256.02", "390.157", "340.108"],
 }
+# Newest series on the legacy list — a "main branch" at or below it is stale
+_LEGACY_CEILING = 580
 
 # Branch labels on the NVIDIA page → keys of the result dictionary
 _BRANCH_PATTERNS = {
@@ -42,6 +45,24 @@ _BRANCH_PATTERNS = {
 }
 _LEGACY_PATTERN = r"Legacy\s+GPU\s+[Vv]ersion[^:]*:"
 _VER_RE = r"(\d{3}\.\d{1,3}(?:\.\d{1,3})?)"
+
+# NVIDIA's driver lookup service — the unix page itself asks it for the
+# versions with JavaScript (2026-09: the HTML carries no version numbers
+# at all, so the regex over the page found nothing, and a stale copy of the
+# page once offered 580.126.09 as "Production" — a January 2026 driver that
+# no longer builds on kernel 7.2, CachyOS 2026-09-24). The query parameters
+# are copied verbatim from the page's own drvrLkupInputs (Linux x86_64).
+_LOOKUP_URL = (
+    "https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/"
+    "AjaxDriverService.php?func=DriverManualLookup&languageCode=1033&"
+)
+_LOOKUP_COMMON = "osID=12&isWHQL=0&dltype=-1&dch=0&upCRD=null&ctk=null&numberOfResults=1"
+_LOOKUP_QUERIES = {
+    "production": "psid=133&pfid=1075&beta=0&qnf=0&sort1=&" + _LOOKUP_COMMON,
+    "new_feature": "psid=133&pfid=1075&beta=null&qnf=1&sort1=1&" + _LOOKUP_COMMON,
+    "beta": "psid=133&pfid=1075&beta=1&qnf=0&sort1=1&" + _LOOKUP_COMMON,
+    "legacy": "psid=122&pfid=944&beta=0&qnf=0&sort1=1&release=470&" + _LOOKUP_COMMON,
+}
 
 
 def _http_get(url: str, timeout: int) -> str:
@@ -55,8 +76,28 @@ def _http_get(url: str, timeout: int) -> str:
     req = urllib.request.Request(
         url, headers={"User-Agent": "Mozilla/5.0 (nvidia-installer-gui)"}
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urllib.request.urlopen(req, timeout=timeout,
+                                context=_ssl_context()) as r:
         return r.read().decode("utf-8", errors="replace")
+
+
+def _ssl_context():
+    """TLS context with certifi's CA bundle when it is available.
+
+    The binary built on Mint carries Ubuntu's libcrypto, whose OPENSSLDIR is
+    /usr/lib/ssl — a path Fedora, Arch and openSUSE do not have. urllib with
+    the default context then failed every HTTPS request there, and the
+    version list silently fell back to the hardcoded versions (no New Feature
+    615 on Fedora from the AppImage, 2026-09-30), while the .run download
+    worked — requests already uses certifi. The CLI runs on the system Python
+    without certifi: the default context, as before.
+    """
+    import ssl
+    try:
+        import certifi
+    except ImportError:
+        return None
+    return ssl.create_default_context(cafile=certifi.where())
 
 
 def download_url(version: str) -> str:
@@ -86,8 +127,39 @@ def _archive_latest(major: int, timeout: int = 15) -> str:
     return max(vers, key=lambda v: [int(x) for x in v.split(".")])
 
 
+def _lookup_version(query: str, timeout: int) -> str:
+    """Version returned by NVIDIA's driver lookup service ("" on any failure).
+
+    Taken from the download URL — exactly the file download_url() builds —
+    because the "Version" field is mangled ("595.1040" for 595.104.02);
+    DisplayVersion is the fallback.
+    """
+    import json
+
+    try:
+        info = json.loads(_http_get(_LOOKUP_URL + query, timeout))
+        info = info["IDS"][0]["downloadInfo"]
+    except Exception:
+        return ""
+    m = re.search(r"/Linux-x86_64/" + _VER_RE + r"/", info.get("DownloadURL", ""))
+    if not m:
+        m = re.fullmatch(_VER_RE, str(info.get("DisplayVersion", "")))
+    return m.group(1) if m else ""
+
+
+def _series(ver: str) -> int:
+    try:
+        return int(ver.split(".")[0])
+    except (ValueError, AttributeError):
+        return 0
+
+
 def fetch_run_versions(timeout: int = 15) -> dict:
-    """Fetches the current .run branch versions from the NVIDIA page.
+    """Fetches the current .run branch versions from NVIDIA.
+
+    Sources in order: the driver lookup service the unix page uses, the unix
+    page HTML (older layout with the versions in the text), latest.txt, and
+    finally the hardcoded fallbacks.
 
     Returns {"production": str|None, "new_feature": ..., "beta": ...,
     "legacy": [str, ...], "online": bool}.
@@ -99,30 +171,52 @@ def fetch_run_versions(timeout: int = 15) -> dict:
         "legacy": [],
         "online": False,
     }
-    try:
-        html = _http_get(UNIX_DRIVERS_URL, timeout)
-
-        # Main branches: we look for the version closest to the branch label
-        for key, label in _BRANCH_PATTERNS.items():
-            m = re.search(label + r".{0,300}?" + _VER_RE, html, re.S | re.I)
-            if m:
-                result[key] = m.group(1)
-
-        # Legacy branches (470.xx / 390.xx / 340.xx) — there may be several
-        for m in re.finditer(_LEGACY_PATTERN + r".{0,300}?" + _VER_RE, html, re.S):
-            ver = m.group(1)
-            if ver not in result["legacy"]:
+    # One failed query means the service is unreachable — skip the others
+    # instead of waiting out the timeout four times
+    prod = _lookup_version(_LOOKUP_QUERIES["production"], timeout)
+    if prod:
+        result["production"] = prod
+        for key in ("new_feature", "beta", "legacy"):
+            ver = _lookup_version(_LOOKUP_QUERIES[key], timeout)
+            if ver and key == "legacy":
                 result["legacy"].append(ver)
+            elif ver:
+                result[key] = ver
+        result["online"] = True
 
-        result["online"] = bool(result["production"] or result["legacy"])
-    except Exception:
-        pass  # no internet / page changed — we fall back
+    if not result["online"]:
+        try:
+            html = _http_get(UNIX_DRIVERS_URL, timeout)
+
+            # Main branches: the version closest to the branch label
+            for key, label in _BRANCH_PATTERNS.items():
+                m = re.search(label + r".{0,300}?" + _VER_RE, html, re.S | re.I)
+                if m:
+                    result[key] = m.group(1)
+
+            # Legacy branches (470.xx / 390.xx / 340.xx) — there may be several
+            for m in re.finditer(_LEGACY_PATTERN + r".{0,300}?" + _VER_RE,
+                                 html, re.S):
+                ver = m.group(1)
+                if ver not in result["legacy"]:
+                    result["legacy"].append(ver)
+
+            result["online"] = bool(result["production"] or result["legacy"])
+        except Exception:
+            pass  # no internet / page changed — we fall back
+
+    # A main branch at or below the 580 legacy series is a stale answer
+    # (580 moved to the legacy list with the 590/595 release) — drop it so
+    # the next source is asked instead of recommending it to every card.
+    for key in ("production", "new_feature", "beta"):
+        if result[key] and _series(result[key]) <= _LEGACY_CEILING:
+            result[key] = None
 
     # Fallback source of the latest production version
     if not result["production"]:
         try:
             m = re.search(_VER_RE, _http_get(LATEST_TXT_URL, timeout))
-            if m:
+            if m and _series(m.group(1)) > _LEGACY_CEILING:
                 result["production"] = m.group(1)
                 result["online"] = True
         except Exception:
@@ -151,6 +245,14 @@ def fetch_run_versions(timeout: int = 15) -> dict:
     # Final fallback — versions hardcoded in the program
     if not result["production"]:
         result["production"] = FALLBACK_VERSIONS["production"]
+
+    # The lookup service keeps answering "Beta" with a months-old 595.45.04
+    # after the branch went to production — a beta or new feature release
+    # that is not newer than production is no choice at all, only clutter.
+    for key in ("new_feature", "beta"):
+        if result[key] and result["production"] and not is_newer(
+                result[key], result["production"]):
+            result[key] = None
     return result
 
 
@@ -275,7 +377,12 @@ def _arch_repo_versions() -> list[dict]:
         return []
     m = re.search(r"^(?:Version|Wersja)\s*:\s*(\S+)", out, re.M)
     ver = m.group(1) if m else "?"
-    return [{"pakiet": "nvidia-dkms + nvidia-utils", "wersja": ver, "zalecany": True}]
+    # The label names the packages the installation actually uses: Arch retired
+    # the closed-module ones on 2025-12-20, so the repository variant is
+    # nvidia-open-dkms (the closed one is picked at run time only if it is back
+    # in the repositories — see _arch_closed_package in installer.py)
+    return [{"pakiet": "nvidia-open-dkms + nvidia-utils", "wersja": ver,
+             "zalecany": True}]
 
 
 def _fedora_repo_versions() -> list[dict]:
@@ -444,4 +551,31 @@ def _ubuntu_repo_versions() -> list[dict]:
                 "zalecany": p == recommended,
             }
         )
-    return wyniki
+    return _bez_powtorek(wyniki)
+
+
+def _bez_powtorek(wpisy: list[dict]) -> list[dict]:
+    """Drops metapackages that describe exactly the same installation.
+
+    Transitional metapackages resolve to a driver from a different series
+    (nvidia-driver-535 → 580.178.04), so several entries can differ only by
+    a name that apt itself treats as an alias. One per version and module
+    variant is enough. Kept, in order: the package ubuntu-drivers recommends,
+    then the one whose series matches the version, then the first on the list
+    (newest name). The input order is preserved.
+    """
+    def _ranga(w: dict) -> tuple[int, int]:
+        seria = re.search(r"\d+", w["pakiet"]).group(0)
+        return (
+            0 if w["zalecany"] else 1,
+            0 if w["wersja"].startswith(seria + ".") else 1,
+        )
+
+    najlepsze: dict[tuple[str, bool], dict] = {}
+    for w in wpisy:
+        klucz = (w["wersja"], w["pakiet"].endswith("-open"))
+        obecny = najlepsze.get(klucz)
+        if obecny is None or _ranga(w) < _ranga(obecny):
+            najlepsze[klucz] = w
+    return [w for w in wpisy
+            if najlepsze[(w["wersja"], w["pakiet"].endswith("-open"))] is w]

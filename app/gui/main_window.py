@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, QThread, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QMessageBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from app.core.distro import detect_distro
@@ -111,6 +111,21 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------- closing
     def closeEvent(self, event) -> None:  # noqa: N802 — Qt API
-        """Stops the monitor thread before the window closes."""
+        """Stops the monitor thread before the window closes.
+
+        Refuses to close during an installation: the root script writes its
+        output into a pipe this process reads — with the window gone, its next
+        write kills it (SIGPIPE), possibly in the middle of pacman/apt/zypper,
+        leaving the packages half-installed.
+        """
+        if self.page_install.is_installing():
+            QMessageBox.warning(
+                self, tr("Instalacja w toku"),
+                tr("Trwa instalacja sterownika. Zamknięcie programu teraz"
+                   " przerwałoby ją w połowie i mogło uszkodzić pakiety"
+                   " systemu. Poczekaj na jej zakończenie."),
+            )
+            event.ignore()
+            return
         self.page_monitor.stop_monitor()
         super().closeEvent(event)

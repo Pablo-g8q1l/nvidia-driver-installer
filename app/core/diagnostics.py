@@ -179,6 +179,101 @@ def _check_suse_mixed_install(distro: DistroInfo) -> CheckResult:
     )
 
 
+def _arch_driver_packages() -> list[str]:
+    """Arch: installed packages that belong to the NVIDIA driver.
+
+    The set the installer's removal step takes (installer._removal_commands):
+    names from the driver release, plus kernel-module packages found by what
+    they provide (NVIDIA-MODULE — e.g. CachyOS's linux-cachyos-nvidia-open,
+    which no name pattern of ours catches). Unlike the removal step, this
+    check leaves nvidia-prime and nvidia-container-* out: they are not the
+    driver and sit next to a .run install without conflicting with it, so
+    flagging them would be a false alarm.
+    """
+    code, out, _ = run(["pacman", "-Qq"])
+    names = [
+        n for n in out.splitlines()
+        if re.match(r"^(nvidia|lib32-nvidia|opencl-nvidia|lib32-opencl-nvidia)", n)
+        and not re.match(r"^nvidia-(prime|container)", n)
+    ] if code == 0 else []
+    # LC_ALL, not LANG: LC_ALL overrides LANG, and localized field labels
+    # ("Nazwa", "Zapewnia") would match nothing
+    code, out, _ = run(["env", "LC_ALL=C", "pacman", "-Qi"], timeout=60)
+    name = ""
+    for line in out.splitlines() if code == 0 else []:
+        if line.startswith("Name "):
+            name = line.partition(":")[2].strip()
+        elif (line.startswith("Provides ") and "NVIDIA-MODULE" in line
+              and name and name not in names):
+            names.append(name)
+    return names
+
+
+def _check_arch_mixed_install() -> CheckResult:
+    """Arch / CachyOS: a .run installation next to driver packages from pacman.
+
+    Unlike openSUSE, pacman does not install the driver by itself — it pulls it
+    in as a DEPENDENCY. CachyOS's precompiled modules (linux-cachyos-nvidia-open)
+    depend on nvidia-utils=<exact version>; left beside a .run driver they wait
+    for the next kernel update, when pacman upgrades them, pulls nvidia-utils
+    back in, hits the files the .run installer put on disk and aborts the whole
+    system update ("exists in filesystem"). Until 2026-09-29 the installer's
+    removal step did not know these packages, so .run installations made
+    before that may still carry them — this check finds them.
+
+    The second, softer trap: packages that need a GPU driver from pacman
+    (Steam: vulkan-driver, lib32-vulkan-driver) keep that dependency missing
+    while the driver comes from .run; when such a package is upgraded, pacman
+    asks for a provider and nvidia-utils is the first one offered. `pacman -Dk`
+    reports the missing dependencies; its message is not translated.
+    """
+    name = tr("Źródła sterownika")
+    has_run = os.path.exists("/usr/bin/nvidia-uninstall")
+    pkgs = _arch_driver_packages()
+    if has_run and pkgs:
+        return CheckResult(
+            name, "blad",
+            tr("Sterownik z pliku .run ORAZ pakiety sterownika z pacmana ({p}) —"
+               " najbliższa aktualizacja systemu może wciągnąć nvidia-utils"
+               " i przerwać się konfliktem plików. Zainstaluj sterownik ponownie"
+               " metodą .run w tym programie — przed instalacją usunie te"
+               " pakiety.").format(p=", ".join(pkgs)),
+        )
+    if has_run:
+        _, _, err = run(["pacman", "-Dk"], timeout=60)
+        missing = sorted({
+            (m.group(1), m.group(2)) for m in re.finditer(
+                r"missing '((?:lib32-)?(?:vulkan|opengl|opencl)-driver"
+                r"|(?:lib32-)?nvidia[^']*)' dependency for '([^']+)'", err)
+        })
+        if missing:
+            return CheckResult(
+                name, "uwaga",
+                tr("Pakiety wymagają sterownika z pacmana ({z}) — gdy przy ich"
+                   " aktualizacji pacman zapyta o dostawcę, nie wybieraj"
+                   " nvidia-utils ani lib32-nvidia-utils: kolidują z plikami"
+                   " sterownika .run.").format(
+                    z=", ".join(f"{pkg}: {dep}" for dep, pkg in missing)),
+            )
+    if has_run or pkgs:
+        return CheckResult(name, "ok", tr("Sterownik z jednego źródła"))
+    return CheckResult(
+        name, "ok", tr("Brak sterownika NVIDIA z repozytorium i z pliku .run")
+    )
+
+
+def _check_mixed_install(distro: DistroInfo) -> CheckResult:
+    """Two driver sources at once — the check exists where it bites."""
+    if distro.family == "suse":
+        return _check_suse_mixed_install(distro)
+    if distro.family == "arch":
+        return _check_arch_mixed_install()
+    return CheckResult(
+        tr("Źródła sterownika"), "info",
+        tr("Kontrola dotyczy tylko openSUSE i rodziny Arch"),
+    )
+
+
 def _check_secure_boot() -> CheckResult:
     if which("mokutil"):
         code, out, _ = run(["mokutil", "--sb-state"])
@@ -456,7 +551,7 @@ def run_diagnostics() -> list[CheckResult]:
         _check_module_loaded(),
         _check_nvidia_smi(),
         _check_version_match(),
-        _check_suse_mixed_install(distro),
+        _check_mixed_install(distro),
         _check_secure_boot(),
         _check_kernel_headers(),
         _check_nouveau_blacklist(),
