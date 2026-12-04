@@ -29,6 +29,23 @@ make_venv() {
     fi
     return 0
 }
+# Srodowisko zrobione innym Pythonem (np. po aktualizacji systemu z 3.12
+# na 3.14) ma biblioteki w lib/python3.12, ktorych nowy interpreter nie
+# widzi - program padalby na braku modulow, a sprawdzenie "czy .venv
+# istnieje" tego nie wylapie. Takie srodowisko usuwamy; skrypt zaraz
+# tworzy je od nowa i doinstalowuje zaleznosci.
+# Uzycie: usun_venv_z_innego_pythona <katalog_venv>
+usun_venv_z_innego_pythona() {
+    _uv_dir="$1"
+    [ -d "$_uv_dir" ] || return 0
+    _uv_sys=$("${MAKE_VENV_PY:-python3}" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || return 0
+    _uv_ven=$("$_uv_dir/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || true
+    if [ "$_uv_ven" != "$_uv_sys" ] || [ ! -d "$_uv_dir/lib/python$_uv_sys" ]; then
+        _uv_lib=$(ls -d "$_uv_dir"/lib/python3.* 2>/dev/null | head -n 1) || true
+        echo "[*] Srodowisko pochodzi z innej wersji Pythona (${_uv_lib##*python}) niz systemowy ($_uv_sys) - tworze je od nowa..."
+        rm -rf "$_uv_dir"
+    fi
+}
 # ============================================================================
 # NVIDIA Driver Installer — startup script
 # Creates a Python virtual environment (.venv), installs the dependencies
@@ -125,7 +142,8 @@ if ! command -v python3 >/dev/null 2>&1; then
                      "python3 not found. Install it with:")
   Arch / CachyOS / EndeavourOS:  sudo pacman -S python
   Fedora / Nobara:               sudo dnf install python3
-  Debian / Kubuntu / Mint:       sudo apt install python3 python3-venv"
+  Debian / Kubuntu / Mint:       sudo apt install python3 python3-venv
+  openSUSE:                      sudo zypper install python3"
     exit 1
 fi
 
@@ -156,12 +174,19 @@ if ! python3 -c "import venv, ensurepip" >/dev/null 2>&1; then
     if command -v apt-get >/dev/null 2>&1; then
         msg "$(txt "Brak modułu venv/ensurepip — doinstalowuję pakiet python3-venv (wymaga hasła administratora)..." \
                    "venv/ensurepip module missing — installing the python3-venv package (administrator password required)...")"
-        if ! run_as_root apt-get install -y python3-venv python3-pip; then
+        # A stale package list (a system restored from an old image, or not
+        # updated for months) points at versions the mirror no longer has:
+        # 404 on python3.13-venv (Debian 13 image from July, 2026-11-08). Only
+        # when the install fails is the list refreshed and the install
+        # repeated — one root command, so one password prompt; on an up to
+        # date system the first install succeeds and nothing else runs.
+        if ! run_as_root sh -c 'apt-get install -y python3-venv python3-pip \
+                || { apt-get update && apt-get install -y python3-venv python3-pip; }'; then
             show_error "$(txt "Nie udało się zainstalować pakietów. Uruchom ręcznie:
-  sudo apt install python3-venv python3-pip
+  sudo apt update && sudo apt install python3-venv python3-pip
 i włącz program ponownie." \
                               "Package installation failed. Run manually:
-  sudo apt install python3-venv python3-pip
+  sudo apt update && sudo apt install python3-venv python3-pip
 and start the program again.")"
             exit 1
         fi
@@ -193,6 +218,7 @@ fi
 
 # ---------------------------------------------------------------- venv creation
 FIRST_RUN=0
+usun_venv_z_innego_pythona "$VENV_DIR"
 if [ ! -x "$VENV_DIR/bin/python" ]; then
     FIRST_RUN=1
     msg "$(txt "Pierwsze uruchomienie — tworzenie środowiska wirtualnego w $VENV_DIR ..." \
@@ -305,9 +331,11 @@ Comment=Instalator sterowników NVIDIA / NVIDIA driver installer
 Exec=\"$exec_dir/NVIDIA-Installer.run\"
 Terminal=false
 Categories=System;Settings;HardwareSettings;"
-    if [ -f "$SCRIPT_DIR/icons8-nvidia-48.png" ]; then
+    # the program icon lives in ikona/ (the old icons8-nvidia-48.png name was
+    # never in the repository, so the menu entry used to have no icon)
+    if [ -f "$SCRIPT_DIR/ikona/icon.png" ]; then
         content="$content
-Icon=$SCRIPT_DIR/icons8-nvidia-48.png"
+Icon=$SCRIPT_DIR/ikona/icon.png"
     fi
     if [ "$(cat "$file" 2>/dev/null)" = "$content" ]; then
         return 0

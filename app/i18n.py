@@ -44,6 +44,16 @@ def tr_prefix(text: str) -> str:
 
 # Translation dictionary: Polish text → English
 _EN = {
+    "Secure Boot wyłączony, klucz DKMS zgłoszony, ale moduł nvidia nie jest"
+    " podpisany — zanim włączysz Secure Boot, zainstaluj sterownik ponownie.":
+        "Secure Boot is off and the DKMS key is enrolled, but the nvidia module"
+        " is not signed — reinstall the driver before turning Secure Boot on.",
+    "Sterownik NVIDIA nie jest zainstalowany — blokada nouveau została zdjęta,"
+    " system uruchomi się na sterowniku nouveau.":
+        "The NVIDIA driver is not installed — the nouveau blacklist was removed,"
+        " the system will start on the nouveau driver.",
+    "Możesz spróbować ponownie albo wybrać inną metodę.":
+        "You can try again or pick another method.",
     # --- Main window / tabs ---
     "Instalacja": "Installation",
     "Monitor GPU": "GPU Monitor",
@@ -93,6 +103,9 @@ _EN = {
     "Beta": "Beta",
     "Legacy": "Legacy",
     "(brak internetu — wersje zapasowe)": "(no internet — fallback versions)",
+    "lista z": "list from",
+    "brak połączenia": "no connection",
+    "najnowsza": "newest",
     "Dostępne wersje:": "Available versions:",
     "(zalecany)": "(recommended)",
     "Wykryta wersja:": "Detected version:",
@@ -109,12 +122,222 @@ _EN = {
     " źródło Repozytorium NVIDIA albo metodę .run.":
         "The Debian repository has no open variant — choose the NVIDIA"
         " repository source or the .run method.",
+    "Repozytorium NVIDIA dla Debiana instaluje wyłącznie otwarte"
+    " moduły — zamknięte daje Repozytorium Debiana albo metoda .run.":
+        "The NVIDIA repository for Debian installs open modules only —"
+        " for closed ones use the Debian repository or the .run method.",
+    "Repozytorium NVIDIA dla Debiana ma tylko sterowniki"
+    " 590 i nowsze, które nie obsługują już Twojej karty"
+    " — użyj Repozytorium Debiana albo metody .run"
+    " z zalecaną wersją.":
+        "The NVIDIA repository for Debian carries only drivers 590 and newer,"
+        " which no longer support your card — use the Debian repository or"
+        " the .run method with the recommended version.",
+    'Klucz zgłoszony — potwierdź go przy najbliższym uruchomieniu komputera (niebieski ekran MokManager).':
+        'Key enrolled — confirm it at the next boot (blue MokManager screen).',
+    'Secure Boot jest włączony':
+        'Secure Boot is enabled',
+    'Na tej dystrybucji program nie zgłasza jeszcze klucza modułu do Secure Boot. Moduł nvidia może nie zostać załadowany po restarcie (obraz na procesorze albo czarny ekran). Wyłączenie Secure Boot w UEFI cofa ten problem.':
+        'On this distribution the program does not enroll the module key for Secure Boot yet. The nvidia module may be rejected after a restart (CPU rendering or a black screen). Disabling Secure Boot in UEFI undoes the problem.',
+    'Jądro tego systemu nie wymaga podpisanych modułów (Secure Boot pilnuje tu tylko startu systemu), więc sterownik załaduje się normalnie. Nie trzeba zgłaszać żadnego klucza.':
+        'This system\'s kernel does not require signed modules (Secure Boot only guards the boot here), so the driver will load normally. No key has to be enrolled.',
+    'Secure Boot włączony, ale jądro nie wymaga podpisanych modułów — sterownik nvidia ładuje się bez klucza':
+        'Secure Boot enabled, but the kernel does not require signed modules — the nvidia driver loads without a key',
+    'Biblioteki 32-bit':
+        '32-bit libraries',
+    'W systemie nie jest włączona architektura i386, więc sterownik nie zainstaluje swoich bibliotek 32-bit. Bez nich gry 32-bit (część gier w Steamie, Wine, Proton) nie skorzystają z karty NVIDIA.\n\nWłączyć architekturę i386 i zainstalować biblioteki 32-bit?':
+        'The i386 architecture is not enabled, so the driver will not install its 32-bit libraries. Without them 32-bit games (some Steam games, Wine, Proton) will not use the NVIDIA card.\n\nEnable the i386 architecture and install the 32-bit libraries?',
+    'Z bibliotekami 32-bit (architektura i386).':
+        'With 32-bit libraries (i386 architecture).',
+    'Zainstalowane (gry 32-bit, Steam)':
+        'Installed (32-bit games, Steam)',
+    'Brak — gry 32-bit (Steam, Wine) nie użyją karty NVIDIA.':
+        'Missing — 32-bit games (Steam, Wine) will not use the NVIDIA card.',
+    'Wersja {v32}, a działa sterownik {v} — pozostałość po poprzednim. Zainstaluj ponownie sterownik.':
+        'Version {v32} while driver {v} is running — left over from the previous one. Reinstall the driver.',
+    'Napraw: ponowna instalacja .run albo pakiet :i386 sterownika.':
+        'Fix: reinstall the .run driver or install the driver\'s :i386 package.',
+    'Napraw: lib32-nvidia-utils (multilib).':
+        'Fix: lib32-nvidia-utils (multilib).',
+    'Napraw: xorg-x11-drv-nvidia-libs.i686.':
+        'Fix: xorg-x11-drv-nvidia-libs.i686.',
+    'Napraw: nvidia-gl-G0X-32bit.':
+        'Fix: nvidia-gl-G0X-32bit.',
+    'Kontynuować mimo to?':
+        'Continue anyway?',
+    'Sterownik zostanie zainstalowany z gotowymi modułami jądra podpisanymi przez Canonical — tak, jak zaleca Ubuntu przy Secure Boot. Nie trzeba zgłaszać żadnego klucza ani wpisywać hasła po restarcie. Moduł zbudowany przez DKMS (jeśli jest) zostanie usunięty.':
+        'The driver will be installed with prebuilt kernel modules signed by Canonical — the way Ubuntu recommends with Secure Boot. No key has to be enrolled and no password typed after the restart. A module built by DKMS (if any) will be removed.',
+    'Secure Boot włączony, moduł nvidia podpisany przez Canonical':
+        'Secure Boot enabled, nvidia module signed by Canonical',
+    'Secure Boot włączony, moduł nvidia podpisany ({s})':
+        'Secure Boot enabled, nvidia module signed ({s})',
+    'Niepotrzebne — moduł nvidia z gotowego pakietu, bez DKMS':
+        'Not needed — prebuilt nvidia module from a package, no DKMS',
+    'Aktywna (linia poleceń jądra: {p})':
+        'Active (kernel command line: {p})',
+    'Instalacja sterownika z modułami podpisanymi przez Canonical':
+        'Installing the driver with modules signed by Canonical',
+    'Brak modułów podpisanych przez Canonical dla tego jądra — wyłącz Secure Boot albo użyj jądra Ubuntu':
+        'No Canonical-signed modules for this kernel — disable Secure Boot or use an Ubuntu kernel',
+    'Moduł nvidia nie pochodzi z pakietu podpisanego przez Canonical':
+        'The nvidia module does not come from the Canonical-signed package',
+    'Klucz sterownika czeka na potwierdzenie. Po restarcie, zanim uruchomi się system, pojawi się niebieski ekran MokManager (ma limit czasu — nie odchodź od komputera):\n\n1. Naciśnij dowolny klawisz.\n2. Wybierz „Enroll MOK”.\n3. Wybierz „Continue”.\n4. Wybierz „Yes”.\n5. Wpisz hasło ustalone wcześniej w programie (znaki się nie wyświetlają).\n6. Wybierz „Reboot”.':
+        'The driver key is waiting for confirmation. After the restart, before the system starts, a blue MokManager screen appears (it times out — stay at the computer):\n\n1. Press any key.\n2. Choose "Enroll MOK".\n3. Choose "Continue".\n4. Choose "Yes".\n5. Type the password set earlier in the program (characters are not shown).\n6. Choose "Reboot".',
+    'Jeśli ten ekran minie, klucz nie zostanie zaufany i moduł nvidia się nie załaduje — zobaczysz czarny ekran albo pulpit bez przyspieszenia grafiki. Wtedy wyłącz Secure Boot w UEFI, uruchom system, zgłoś klucz ponownie w Diagnostyce i po potwierdzeniu włącz Secure Boot.':
+        'If this screen times out, the key will not be trusted and the nvidia module will not load — you will see a black screen or a desktop without graphics acceleration. Then disable Secure Boot in UEFI, boot the system, enroll the key again in Diagnostics and turn Secure Boot back on once it is confirmed.',
+    'Jeśli ten ekran minie, nic się nie zepsuje — Secure Boot jest wyłączony, więc sterownik działa. Klucz trzeba wtedy zgłosić ponownie w Diagnostyce.':
+        'If this screen times out, nothing breaks — Secure Boot is disabled, so the driver works. The key then has to be enrolled again in Diagnostics.',
+    'Secure Boot włączony, sterownik nouveau (NVK) — moduł z jądra, podpisany razem z nim':
+        'Secure Boot enabled, nouveau driver (NVK) — the module ships with the kernel and is signed with it',
+    'Secure Boot włączony, sterownik NVIDIA nie jest zainstalowany':
+        'Secure Boot enabled, the NVIDIA driver is not installed',
+    'Kontrola wolnego miejsca na /boot':
+        'Checking free space on /boot',
+    'Za mało miejsca na /boot — nic nie zostało zmienione. Usuń stare jądra albo obrazy ratunkowe (rescue) i spróbuj ponownie':
+        'Not enough space on /boot — nothing has been changed. Remove old kernels or rescue images and try again',
+    'Secure Boot wyłączony. Klucz DKMS nie jest zgłoszony — zanim włączysz Secure Boot, zgłoś go przyciskiem „Zgłoś klucz DKMS…”, inaczej sterownik się nie załaduje.':
+        'Secure Boot disabled. The DKMS key is not enrolled — before enabling Secure Boot, enroll it with the "Enroll DKMS key…" button, otherwise the driver will not load.',
+    'Secure Boot wyłączony. Klucz DKMS czeka na potwierdzenie na ekranie MokManager przy najbliższym restarcie.':
+        'Secure Boot disabled. The DKMS key is waiting for confirmation on the MokManager screen at the next restart.',
+    'Secure Boot wyłączony, klucz DKMS zgłoszony — można włączyć Secure Boot w UEFI':
+        'Secure Boot disabled, DKMS key enrolled — Secure Boot can be enabled in UEFI',
+    'Zgłoś klucz DKMS (Secure Boot)...':
+        'Enroll DKMS key (Secure Boot)...',
+    'Sterownik jest podpisany kluczem DKMS, ale firmware jeszcze go nie zna. Program zgłosi ten klucz do zaufanych (MOK) — tak, jak opisuje wiki Debiana. Zrób to, ZANIM włączysz Secure Boot w UEFI; inaczej sterownik się nie załaduje.\n\nUstal teraz hasło jednorazowe (min. 8 znaków, tylko litery i cyfry). Po restarcie pojawi się niebieski ekran MokManager — tam wpiszesz to hasło jeden raz, żeby potwierdzić klucz. Zapisz je sobie: MokManager ma układ klawiatury US.':
+        'The driver is signed with the DKMS key, but the firmware does not know it yet. The program will enroll this key as trusted (MOK) — the way the Debian wiki describes. Do it BEFORE enabling Secure Boot in UEFI; otherwise the driver will not load.\n\nChoose a one-time password now (at least 8 characters, letters and digits only). After the restart a blue MokManager screen appears — type this password there once to confirm the key. Write it down: MokManager uses the US keyboard layout.',
+    'W systemie nie ma pkexec — podaj hasło administratora (sudo), aby zgłosić klucz:':
+        'pkexec is not available — enter the administrator (sudo) password to enroll the key:',
+    'Zgłaszanie klucza DKMS...':
+        'Enrolling the DKMS key...',
+    'Zgłoszenie klucza nie powiodło się.':
+        'Key enrollment failed.',
+    'Klucz DKMS jest już zgłoszony albo czeka na potwierdzenie.':
+        'The DKMS key is already enrolled or waiting for confirmation.',
+    'Dopiero po potwierdzeniu klucza włącz Secure Boot w UEFI. Jeśli ekran MokManager minie, zgłoś klucz ponownie.':
+        'Enable Secure Boot in UEFI only after the key is confirmed. If the MokManager screen times out, enroll the key again.',
+    'Błąd':
+        'Error',
+    'Restart':
+        'Restart',
+    'Secure Boot — hasło jednorazowe':
+        'Secure Boot — one-time password',
+    'Secure Boot jest włączony. Sterownik zostanie podpisany kluczem DKMS, a program zgłosi ten klucz do zaufanych (MOK).\n\nUstal teraz hasło jednorazowe (min. 8 znaków, tylko litery i cyfry). Po restarcie pojawi się niebieski ekran MokManager — tam wpiszesz to hasło jeden raz, żeby potwierdzić klucz. Zapisz je sobie: MokManager ma układ klawiatury US.':
+        'Secure Boot is enabled. The driver will be signed with the DKMS key, and the program will enroll that key as trusted (MOK).\n\nChoose a one-time password now (at least 8 characters, letters and digits only). After the restart a blue MokManager screen appears — type this password there once to confirm the key. Write it down: MokManager uses the US keyboard layout.',
+    'Hasło:':
+        'Password:',
+    'Powtórz hasło:':
+        'Repeat password:',
+    'Hasła się różnią':
+        'Passwords differ',
+    'Oba pola muszą zawierać to samo hasło.':
+        'Both fields must contain the same password.',
+    'Nieprawidłowe hasło':
+        'Invalid password',
+    'Hasło musi mieć co najmniej 8 znaków i składać się tylko z liter (bez polskich znaków) i cyfr.':
+        'The password must have at least 8 characters, letters (no accented ones) and digits only.',
+    'Nie udało się przygotować hasła (mokutil).':
+        'Could not prepare the password (mokutil).',
+    'Secure Boot — co zrobić po restarcie':
+        'Secure Boot — what to do after the restart',
+    'Secure Boot włączony, klucz DKMS zgłoszony (MOK)':
+        'Secure Boot enabled, DKMS key enrolled (MOK)',
+    'Klucz DKMS czeka na potwierdzenie — uruchom komputer ponownie i zatwierdź go na ekranie MokManager.':
+        'The DKMS key is waiting for confirmation — restart and confirm it on the MokManager screen.',
+    'Zgłaszanie klucza DKMS do Secure Boot (MOK)':
+        'Enrolling the DKMS key for Secure Boot (MOK)',
+    'Zgłaszanie klucza akmods do Secure Boot (MOK)':
+        'Enrolling the akmods key for Secure Boot (MOK)',
+    'Przygotowanie klucza akmods do podpisania modułu':
+        'Preparing the akmods key for signing the module',
+    'Kontrola podpisu modułu (akmods)':
+        'Checking the module signature (akmods)',
+    'Kontrola podpisu modułu (DKMS)':
+        'Checking the module signature (DKMS)',
+    'Instalacja narzędzi akmods i mokutil nie powiodła się':
+        'Installing the akmods and mokutil tools failed',
+    'Nie udało się utworzyć klucza akmods (kmodgenca)':
+        'Could not create the akmods key (kmodgenca)',
+    'Brak certyfikatu akmods':
+        'The akmods certificate is missing',
+    'Przebudowanie modułu z podpisem nie powiodło się':
+        'Rebuilding the module with a signature failed',
+    'Moduł nvidia nie jest podpisany dla żadnego jądra — zgłoszenie klucza nic nie da':
+        'The nvidia module is not signed for any kernel — enrolling the key would not help',
+    # audit 1.2.0, D3 — texts the English interface still showed in Polish
+    'Moduł nvidia nie jest podpisany dla uruchomionego jądra — zgłoszenie klucza nic nie da':
+        'The nvidia module for the running kernel is not signed — enrolling the key would not help',
+    'Wymuszanie nouveau w initramfs (wczesny KMS)':
+        'Forcing nouveau into the initramfs (early KMS)',
+    'Zgłaszanie klucza MOK Ubuntu do Secure Boot':
+        'Enrolling the Ubuntu MOK key for Secure Boot',
+    'wykrywanie...': 'detecting...',
+    'Brak certyfikatu DKMS — moduł nie został podpisany':
+        'The DKMS certificate is missing — the module was not signed',
+    'Brak klucza MOK Ubuntu': 'The Ubuntu MOK key is missing',
+    'Brak nagłówków jądra — zrestartuj komputer i spróbuj ponownie':
+        'Kernel headers are missing — restart the computer and try again',
+    'Brak nagłówków uruchomionego jądra — zaktualizuj system, zrestartuj komputer i spróbuj ponownie':
+        'Headers for the running kernel are missing — update the system, restart the computer and try again',
+    'Brak update-secureboot-policy (pakiet shim-signed) — nie da się utworzyć klucza MOK Ubuntu':
+        'update-secureboot-policy is missing (shim-signed package) — the Ubuntu MOK key cannot be created',
+    'Instalacja pakietu dkms nie powiodła się': 'Installing the dkms package failed',
+    'Klucz nie czeka na potwierdzenie': 'The key is not waiting for confirmation',
+    'Nie udało się utworzyć klucza DKMS': 'Could not create the DKMS key',
+    'Nie udało się utworzyć klucza MOK Ubuntu': 'Could not create the Ubuntu MOK key',
+    'Włączenie repozytorium NVIDIA nie powiodło się': 'Enabling the NVIDIA repository failed',
+    'mokutil --import nie powiodło się': 'mokutil --import failed',
+    'Klucz sterownika został zgłoszony, zanim instalacja się przerwała, więc niebieski ekran MokManager i tak pojawi się przy najbliższym restarcie. Zatwierdź klucz — przyda się przy ponownej instalacji.':
+        'The driver key was enrolled before the installation stopped, so the blue MokManager screen will appear at the next restart anyway. Confirm the key — it will be needed when you install again.',
+    'Trwa instalacja sterownika — zgłoszenie klucza będzie możliwe po jej zakończeniu.':
+        'A driver installation is running — the key can be enrolled once it finishes.',
+    'Zgłaszanie klucza w toku': 'Key enrollment in progress',
+    'Wykrywanie pakietów': 'Detecting packages',
+    'Lista sterowników z repozytorium jeszcze się wczytuje — spróbuj ponownie za chwilę.':
+        'The list of repository drivers is still loading — try again in a moment.',
+    'Brak pakietu sterownika': 'No driver package',
+    'Nie udało się wykryć pakietu sterownika w repozytorium. Odśwież listę pakietów (sudo apt update) i sprawdź połączenie z internetem, a potem uruchom program ponownie.':
+        'Could not detect a driver package in the repository. Refresh the package list (sudo apt update) and check the internet connection, then start the program again.',
+    'Trwa zgłaszanie klucza do Secure Boot. Poczekaj na jego zakończenie, zanim zamkniesz program.':
+        'The Secure Boot key is being enrolled. Wait for it to finish before closing the program.',
+    'Nieoczekiwana odpowiedź mokutil --test-key — klucz nie został zgłoszony':
+        'Unexpected answer from mokutil --test-key — the key was not enrolled',
+    'Program zgłosi klucz sterownika do zaufanych (MOK) — tak, jak opisuje RPM Fusion. Moduł bez podpisu zostanie przebudowany. Bez tego przy włączonym Secure Boot sterownik się nie załaduje.\n\nUstal teraz hasło jednorazowe (min. 8 znaków, tylko litery i cyfry). Po restarcie pojawi się niebieski ekran MokManager — tam wpiszesz to hasło jeden raz, żeby potwierdzić klucz. Zapisz je sobie: MokManager ma układ klawiatury US.':
+        'The program will enroll the driver key as trusted (MOK) — the way RPM Fusion describes it. A module without a signature will be rebuilt. Without this the driver will not load with Secure Boot on.\n\nChoose a one-time password now (at least 8 characters, letters and digits only). After the restart a blue MokManager screen will appear — type this password there once to confirm the key. Write it down: MokManager uses the US keyboard layout.',
+    'Secure Boot jest teraz wyłączony, więc sterownik zadziała od razu. Jeśli jednak kiedyś zostanie włączony (ręcznie albo przez aktualizację lub reset BIOS-u), system uruchomi się z czarnym ekranem — chyba że klucz sterownika będzie wcześniej zgłoszony do zaufanych (MOK).\n\nZgłosić klucz teraz? To jedno hasło jednorazowe i jeden niebieski ekran po restarcie.':
+        'Secure Boot is off now, so the driver will work right away. If it is ever turned on (by hand, or by a BIOS update or reset), the system will start with a black screen — unless the driver key has been enrolled as trusted (MOK) beforehand.\n\nEnroll the key now? It takes one one-time password and one blue screen after the restart.',
+    "Klucz DKMS czeka już na potwierdzenie. Po instalacji"
+    " i restarcie zatwierdź go na niebieskim ekranie"
+    " MokManager hasłem ustalonym przy zgłoszeniu.":
+        "The DKMS key is already waiting for confirmation. After the"
+        " installation and a restart, confirm it on the blue MokManager"
+        " screen with the password set when it was enrolled.",
+    'Secure Boot — zgłosić klucz na zapas?':
+        'Secure Boot — enroll the key in advance?',
+    'Secure Boot jest teraz wyłączony, więc sterownik zadziała od razu. Jeśli jednak kiedyś zostanie włączony (ręcznie albo przez aktualizację lub reset BIOS-u), system uruchomi się z czarnym ekranem — chyba że klucz sterownika będzie wcześniej zgłoszony do zaufanych (MOK), jak zaleca wiki Debiana.\n\nZgłosić klucz teraz? To jedno hasło jednorazowe i jeden niebieski ekran po restarcie.':
+        'Secure Boot is off now, so the driver will work right away. If it is ever turned on (by hand, or by a BIOS update or reset), the system will start with a black screen — unless the driver key has been enrolled as trusted (MOK) beforehand, as the Debian wiki recommends.\n\nEnroll the key now? It takes one one-time password and one blue screen after the restart.',
+    'Ustal hasło jednorazowe (min. 8 znaków, tylko litery i cyfry). Po restarcie pojawi się niebieski ekran MokManager — tam wpiszesz to hasło jeden raz, żeby potwierdzić klucz. Zapisz je sobie: MokManager ma układ klawiatury US.':
+        'Choose a one-time password (at least 8 characters, letters and digits only). After the restart a blue MokManager screen appears — type this password there once to confirm the key. Write it down: MokManager uses the US keyboard layout.',
+    'Secure Boot możesz włączyć w UEFI dopiero po potwierdzeniu klucza.':
+        'Turn Secure Boot on in UEFI only after the key has been confirmed.',
+    'Secure Boot — zanim go włączysz':
+        'Secure Boot — before you turn it on',
+    'Klucz sterownika nie jest zgłoszony. Zanim kiedykolwiek włączysz Secure Boot w UEFI, otwórz w programie Diagnostykę i kliknij „Zgłoś klucz DKMS (Secure Boot)...” — inaczej system uruchomi się z czarnym ekranem.':
+        'The driver key is not enrolled. Before you ever turn Secure Boot on in UEFI, open Diagnostics in this program and click "Enroll DKMS key (Secure Boot)..." — otherwise the system will start with a black screen.',
     "Źródło pakietów:": "Package source:",
     "Repozytorium Debiana": "Debian repository",
     "Repozytorium NVIDIA": "NVIDIA repository",
     "(wymagane dla RTX 50xx)": "(required for RTX 50xx)",
     "(nie obsługuje RTX 50xx)": "(does not support RTX 50xx)",
     "(zalecane)": "(recommended)",
+    "Brak sumy SHA-256 od NVIDII — pomijam porównanie":
+        "No SHA-256 checksum from NVIDIA — skipping the comparison",
+    "Suma SHA-256 zgodna z opublikowaną przez NVIDIĘ":
+        "SHA-256 checksum matches the one NVIDIA published",
+    "Suma SHA-256 NIEZGODNA z opublikowaną przez NVIDIĘ":
+        "SHA-256 checksum does NOT match the one NVIDIA published",
+    "Pobrany plik jest za mały": "The downloaded file is too small",
+    "(seria 550 bez poprawek bezpieczeństwa)":
+        "(series 550, no security fixes)",
     "oficjalne repozytorium NVIDIA": "official NVIDIA repository",
     "repozytorium Debiana": "Debian repository",
     "Sterownik z repozytorium Debiana (seria 550) nie"
@@ -135,8 +358,10 @@ _EN = {
     "Brak wersji": "No version",
     "Nie wybrano wersji sterownika do pobrania.":
         "No driver version selected for download.",
-    "Gałęzie Legacy mogą nie zbudować się na nowych jądrach 6.x.":
-        "Legacy branches may fail to build on new 6.x kernels.",
+    "Gałęzie Legacy (470 i starsze) nie są już wspierane przez"
+    " NVIDIĘ i mogą nie zbudować się na nowych jądrach.":
+        "Legacy branches (470 and older) are no longer supported by NVIDIA"
+        " and may fail to build on new kernels.",
     "Wybrana metoda:": "Selected method:",
     "Instalacja jest w pełni automatyczna. System poprosi raz"
     " o hasło administratora, a po zakończeniu zalecany jest"
@@ -249,6 +474,8 @@ _EN = {
         "Installing dependencies for building the kernel module",
     "Konfiguracja modprobe (blokada nouveau, modeset)":
         "Configuring modprobe (nouveau blacklist, modeset)",
+    "Blokada eksperymentalnego sterownika nova":
+        "Blacklisting the experimental nova driver",
     "Kontrola integralności pakietów EGL (naprawa brakujących plików)":
         "Checking EGL package integrity (repairing missing files)",
     "Odinstalowanie poprzednich sterowników": "Uninstalling previous drivers",
@@ -538,6 +765,8 @@ _EN = {
         " .run file from NVIDIA servers.",
     "Język zostanie zmieniony po ponownym uruchomieniu programu.":
         "The language will change after restarting the program.",
+    "Zmiana języka": "Language change",
+    "Uruchomić program ponownie teraz?": "Restart the program now?",
     "Raport rozruchu:": "Boot report:",
     "Zapisuj diagnostykę grafiki po każdym rozruchu":
         "Save graphics diagnostics after every boot",
@@ -601,4 +830,14 @@ _EN = {
         "Timeshift is not installed — install it or disable the snapshot option",
     "Tworzenie migawki Timeshift nie powiodło się — szczegóły w logu powyżej":
         "Creating the Timeshift snapshot failed — details in the log above",
+
+    # --- Standard dialog buttons (app/gui/button_labels.py) ---
+    # "Zamknij" is defined above
+    "Anuluj": "Cancel",
+    "&Tak": "&Yes",
+    "&Nie": "&No",
+    "Zapisz": "Save",
+    "Ponów": "Retry",
+    "Przerwij": "Abort",
+    "Ignoruj": "Ignore",
 }

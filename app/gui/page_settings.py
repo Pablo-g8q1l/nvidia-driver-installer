@@ -2,21 +2,24 @@
 """Settings page — language, theme and information about the program."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFormLayout, QGroupBox, QLabel,
-    QVBoxLayout, QWidget,
+    QMessageBox, QVBoxLayout, QWidget,
 )
 
 from app import config
 from app.gui.theme import apply_theme
-from app.i18n import tr
+from app.i18n import get_language, tr
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 
 
 class SettingsPage(QWidget):
     """Changing the language (PL/EN) and theme (light/dark) + the About section."""
+
+    # the user agreed to restart the program after changing the language
+    sig_restart_requested = Signal()
 
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
@@ -95,9 +98,26 @@ class SettingsPage(QWidget):
         layout.addStretch()
 
     def _on_language(self) -> None:
-        """Saves the language; a full text change requires a restart."""
-        self._cfg["language"] = self.combo_lang.currentData()
+        """Saves the language and offers to restart the program right away.
+
+        The texts are built once, so the new language needs a restart.
+        Switching back to the language the program is running in needs none.
+        """
+        lang = self.combo_lang.currentData()
+        self._cfg["language"] = lang
         config.save_config(self._cfg)
+        if lang == get_language():
+            self.lbl_restart.setText("")
+            return
+        answer = QMessageBox.question(
+            self, tr("Zmiana języka"),
+            tr("Język zostanie zmieniony po ponownym uruchomieniu programu.")
+            + "\n\n" + tr("Uruchomić program ponownie teraz?"),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+        )
+        if answer == QMessageBox.Yes:
+            self.sig_restart_requested.emit()
+        # also after "Yes": the main window may refuse to close (installation)
         self.lbl_restart.setText(
             "ℹ " + tr("Język zostanie zmieniony po ponownym uruchomieniu programu.")
         )

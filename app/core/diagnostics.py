@@ -24,7 +24,11 @@ from .gpu import (
     driver_description,
     is_turing_or_newer,
 )
-from .utils import is_linux, read_file, run, which
+from .utils import (
+    akmods_mok_state, dkms_mok_state, fedora_driver_mok_key, is_linux,
+    module_signatures_enforced, read_file, run, secure_boot_state,
+    ubuntu_mok_tools, which,
+)
 
 
 @dataclass
@@ -274,17 +278,101 @@ def _check_mixed_install(distro: DistroInfo) -> CheckResult:
     )
 
 
-def _check_secure_boot() -> CheckResult:
-    if which("mokutil"):
-        code, out, _ = run(["mokutil", "--sb-state"])
-        if code == 0:
-            if "enabled" in out.lower():
+def _check_secure_boot(distro: DistroInfo | None = None) -> CheckResult:
+    sb = secure_boot_state()
+    if sb:
+        # DKMS key (Debian: /var/lib/dkms/mok.pub) — enrolled means the
+        # modules DKMS signs will load (wiki.debian.org/SecureBoot). Fedora
+        # with the repository driver: the akmods key, same messages.
+        key = mok_enroll_key(distro)
+        own_key = bool(key)
+        state = akmods_mok_state() if key == "akmods" else dkms_mok_state()
+
+        def nazwa(tekst: str) -> str:
+            return tekst.replace("DKMS", "akmods") if key == "akmods" else tekst
+
+        if sb == "enabled":
+            # Ubuntu: modules prebuilt and signed by Canonical need no MOK
+            code, signer, _ = run(["modinfo", "-F", "signer", "nvidia"])
+            # No nvidia module for this kernel at all (NVK, or no driver yet):
+            # nothing DKMS-built to be rejected — nouveau ships in the kernel,
+            # signed with it. Reporting "unsigned DKMS modules" here was a
+            # false alarm on NVK (Pop!_OS, Fedora 44, 2026-11-03/05).
+            if code != 0:
+                if os.path.isdir("/sys/module/nouveau"):
+                    return CheckResult(
+                        "Secure Boot", "ok",
+                        tr("Secure Boot włączony, sterownik nouveau (NVK) — moduł"
+                           " z jądra, podpisany razem z nim"))
+                return CheckResult(
+                    "Secure Boot", "info",
+                    tr("Secure Boot włączony, sterownik NVIDIA nie jest zainstalowany"))
+            if "canonical" in signer.lower():
+                return CheckResult(
+                    "Secure Boot", "ok",
+                    tr("Secure Boot włączony, moduł nvidia podpisany przez Canonical"))
+            # A loaded module under Secure Boot has passed the kernel's
+            # signature check — whoever signed it (openSUSE kmp: "openSUSE
+            # Secure Boot CA", key in shim). openSUSE's own signature counts
+            # before the reboot too: no MOK enrollment is needed for it.
+            signer = signer.strip()
+            if signer and (os.path.isdir("/sys/module/nvidia")
+                           or "suse" in signer.lower()):
+                return CheckResult(
+                    "Secure Boot", "ok",
+                    tr("Secure Boot włączony, moduł nvidia podpisany ({s})")
+                    .format(s=signer))
+            if state == "enrolled":
+                return CheckResult(
+                    "Secure Boot", "ok",
+                    nazwa(tr("Secure Boot włączony, klucz DKMS zgłoszony (MOK)")))
+            if state == "pending":
                 return CheckResult(
                     "Secure Boot", "uwaga",
-                    tr("Secure Boot WŁĄCZONY — niepodpisane moduły DKMS nie załadują"
-                       " się. Wyłącz Secure Boot w UEFI albo podpisz moduł (MOK)."),
-                )
-            return CheckResult("Secure Boot", "ok", tr("Secure Boot wyłączony"))
+                    nazwa(tr("Klucz DKMS czeka na potwierdzenie — uruchom komputer"
+                             " ponownie i zatwierdź go na ekranie MokManager.")))
+            # CachyOS / Arch: Secure Boot guards only the boot chain, the
+            # kernel loads unsigned modules (lockdown none, sig_enforce=N)
+            if not module_signatures_enforced():
+                return CheckResult(
+                    "Secure Boot", "ok",
+                    tr("Secure Boot włączony, ale jądro nie wymaga podpisanych"
+                       " modułów — sterownik nvidia ładuje się bez klucza"))
+            return CheckResult(
+                "Secure Boot", "uwaga",
+                nazwa(tr("Secure Boot WŁĄCZONY — niepodpisane moduły DKMS nie załadują"
+                         " się. Wyłącz Secure Boot w UEFI albo podpisz moduł (MOK).")),
+            )
+        # Secure Boot off: the moment the Debian wiki enrolls the key —
+        # switching it on first leaves the driver rejected (black screen)
+        if own_key and state == "not_enrolled":
+            return CheckResult(
+                "Secure Boot", "info",
+                nazwa(tr("Secure Boot wyłączony. Klucz DKMS nie jest zgłoszony —"
+                         " zanim włączysz Secure Boot, zgłoś go przyciskiem"
+                         " „Zgłoś klucz DKMS…”, inaczej sterownik się nie załaduje.")))
+        if own_key and state == "pending":
+            return CheckResult(
+                "Secure Boot", "info",
+                nazwa(tr("Secure Boot wyłączony. Klucz DKMS czeka na potwierdzenie"
+                         " na ekranie MokManager przy najbliższym restarcie.")))
+        if own_key and state == "enrolled":
+            # An enrolled key covers nothing when the module itself carries
+            # no signature — a .run driver installed with Secure Boot off and
+            # no key at hand (audit 11.11.2026). Saying "you can turn Secure
+            # Boot on" there led straight to a black screen.
+            code, signer, _ = run(["modinfo", "-F", "signer", "nvidia"])
+            if code == 0 and not signer.strip():
+                return CheckResult(
+                    "Secure Boot", "uwaga",
+                    nazwa(tr("Secure Boot wyłączony, klucz DKMS zgłoszony, ale moduł"
+                             " nvidia nie jest podpisany — zanim włączysz Secure"
+                             " Boot, zainstaluj sterownik ponownie.")))
+            return CheckResult(
+                "Secure Boot", "ok",
+                nazwa(tr("Secure Boot wyłączony, klucz DKMS zgłoszony — można"
+                         " włączyć Secure Boot w UEFI")))
+        return CheckResult("Secure Boot", "ok", tr("Secure Boot wyłączony"))
     if not os.path.isdir("/sys/firmware/efi"):
         return CheckResult(
             "Secure Boot", "ok", tr("System uruchomiony w trybie BIOS/CSM")
@@ -302,6 +390,21 @@ def _check_kernel_headers() -> CheckResult:
         return CheckResult(
             tr("Nagłówki jądra"), "ok", tr("Zainstalowane dla jądra") + f" {uname}"
         )
+    # Module prebuilt and signed by the distribution (openSUSE "-signed"
+    # kmp, Canonical linux-modules-nvidia) — nothing is compiled, so missing
+    # headers are not a problem. Not the closed kmp from NVIDIA's openSUSE
+    # repo: it builds the module at install time (openSUSE wiki
+    # SDB:NVIDIA_drivers) and needs kernel-devel, like DKMS/akmods.
+    _, path, _ = run(["modinfo", "-n", "nvidia"])
+    _, signer, _ = run(["modinfo", "-F", "signer", "nvidia"])
+    path, signer = path.strip(), signer.strip().lower()
+    if (path.startswith("/") and "/dkms/" not in path
+            and ("suse" in signer or "canonical" in signer)
+            and not which("dkms") and not which("akmods")):
+        return CheckResult(
+            tr("Nagłówki jądra"), "info",
+            tr("Niepotrzebne — moduł nvidia z gotowego pakietu, bez DKMS"),
+        )
     return CheckResult(
         tr("Nagłówki jądra"), "uwaga",
         tr("Brak nagłówków dla jądra {k} — program doinstaluje je podczas"
@@ -310,16 +413,34 @@ def _check_kernel_headers() -> CheckResult:
 
 
 def _check_nouveau_blacklist() -> CheckResult:
-    for path in (
-        "/etc/modprobe.d/blacklist-nouveau.conf",
-        "/usr/lib/modprobe.d/nvidia-installer-disable-nouveau.conf",
-        "/etc/modprobe.d/nvidia-installer-disable-nouveau.conf",
-    ):
-        if "blacklist nouveau" in read_file(path):
-            return CheckResult(
-                tr("Blokada nouveau"), "ok",
-                tr("Aktywna (plik {p})").format(p=path),
-            )
+    # Any modprobe.d file counts, not only ours: openSUSE's nvidia package
+    # ships /usr/lib/modprobe.d/50-nvidia.conf with "blacklist nouveau".
+    # /run last: dracut generates it from rd.driver.blacklist, so the real
+    # source (a package file or our own) is the more useful thing to show
+    for d in ("/etc/modprobe.d", "/usr/lib/modprobe.d", "/lib/modprobe.d",
+              "/run/modprobe.d"):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for name in names:
+            if not name.endswith(".conf"):
+                continue
+            path = f"{d}/{name}"
+            if re.search(r"^\s*blacklist\s+nouveau\b", read_file(path), re.M):
+                return CheckResult(
+                    tr("Blokada nouveau"), "ok",
+                    tr("Aktywna (plik {p})").format(p=path),
+                )
+    # ...and the kernel command line (openSUSE adds rd.driver.blacklist
+    # to /etc/kernel/cmdline with systemd-boot)
+    m = re.search(r"\b((?:rd\.driver|modprobe)\.blacklist=\S*nouveau\S*)",
+                  read_file("/proc/cmdline"))
+    if m:
+        return CheckResult(
+            tr("Blokada nouveau"), "ok",
+            tr("Aktywna (linia poleceń jądra: {p})").format(p=m.group(1)),
+        )
     return CheckResult(
         tr("Blokada nouveau"), "info",
         tr("Brak blokady nouveau (wymagana tylko dla sterownika proprietary)"),
@@ -330,7 +451,7 @@ def _check_gsp_firmware() -> CheckResult:
     """Nouveau/NVK on RTX cards (Turing+) requires GSP firmware from NVIDIA.
 
     The firmware is provided by a distribution package (linux-firmware /
-    firmware-nouveau / nvidia-gpu-firmware). Without it the nouveau probe
+    firmware-nvidia-graphics / nvidia-gpu-firmware / kernel-firmware-nvidia). Without it the nouveau probe
     fails and the card is left without a driver.
     """
     gpus = detect_gpus()
@@ -344,9 +465,11 @@ def _check_gsp_firmware() -> CheckResult:
             tr("Aktywny sterownik NVIDIA — firmware z linux-firmware nieużywany"),
         )
     import glob
-    if glob.glob("/lib/firmware/nvidia/*/gsp*") or glob.glob(
-        "/usr/lib/firmware/nvidia/*/gsp*"
-    ):
+    # nouveau's layout only: a chip directory with a gsp SUBDIRECTORY
+    # (nvidia/gb202/gsp/). The closed driver's firmware (nvidia/<version>/
+    # gsp_*.bin) matched the old "*/gsp*" pattern and gave a false OK.
+    if any(os.path.isdir(p) for p in glob.glob("/lib/firmware/nvidia/*/gsp")
+           + glob.glob("/usr/lib/firmware/nvidia/*/gsp")):
         return CheckResult(
             "Firmware GSP", "ok",
             tr("Pliki firmware GSP obecne w /lib/firmware/nvidia"),
@@ -432,6 +555,67 @@ def _check_glvnd() -> CheckResult:
     )
 
 
+# Where each family keeps 32-bit libraries. /usr/lib is 64-bit on Debian and
+# Arch, 32-bit on Fedora and openSUSE (their 64-bit half is in /usr/lib64), so
+# the directory has to follow the family — a blind search would find the
+# 64-bit library on Arch and call the 32-bit half present.
+_LIB32_DIRS = {
+    "debian": ["/usr/lib/i386-linux-gnu"],
+    "arch": ["/usr/lib32"],
+    "fedora": ["/usr/lib"],
+    "suse": ["/usr/lib"],
+}
+_LIB32_DIRS_UNKNOWN = ["/usr/lib/i386-linux-gnu", "/usr/lib32"]
+_NVIDIA_MODULE_VERSION = "/sys/module/nvidia/version"
+
+
+def _lib32_hint(distro: DistroInfo | None) -> str:
+    # short: the Details column of Diagnostics does not wrap
+    fam = distro.family if distro else ""
+    return {
+        "debian": tr("Napraw: ponowna instalacja .run albo pakiet :i386 sterownika."),
+        "arch": tr("Napraw: lib32-nvidia-utils (multilib)."),
+        "fedora": tr("Napraw: xorg-x11-drv-nvidia-libs.i686."),
+        "suse": tr("Napraw: nvidia-gl-G0X-32bit."),
+    }.get(fam, "")
+
+
+def _check_lib32(distro: DistroInfo | None = None) -> CheckResult:
+    """The 32-bit half of the NVIDIA driver (32-bit games, Steam, Wine).
+
+    Informational: without it the desktop works, only 32-bit programs fall
+    back to software rendering. Missing on every Debian .run install before
+    11.11.2026 (nvidia-installer skips its compat32 libraries when the
+    directory does not exist) — nothing showed it outside the install log.
+    A version different from the running module means 32-bit leftovers of an
+    older driver.
+    """
+    nazwa = tr("Biblioteki 32-bit")
+    if not re.search(r"^nvidia\s", read_file("/proc/modules"), re.M):
+        return CheckResult(nazwa, "info", tr("Sterownik NVIDIA nieaktywny — pominięto"))
+    dirs = _LIB32_DIRS.get(distro.family if distro else "", _LIB32_DIRS_UNKNOWN)
+    lib = next((os.path.join(d, "libGLX_nvidia.so.0") for d in dirs
+                if os.path.exists(os.path.join(d, "libGLX_nvidia.so.0"))), "")
+    if not lib:
+        hint = _lib32_hint(distro)
+        return CheckResult(
+            nazwa, "info",
+            tr("Brak — gry 32-bit (Steam, Wine) nie użyją karty NVIDIA.")
+            + (" " + hint if hint else ""))
+    m = re.search(r"\.so\.(\d+(?:\.\d+)+)$", os.path.realpath(lib))
+    ver32 = m.group(1) if m else ""
+    ver = read_file(_NVIDIA_MODULE_VERSION).strip()
+    if ver32 and ver and ver32 != ver:
+        return CheckResult(
+            nazwa, "uwaga",
+            tr("Wersja {v32}, a działa sterownik {v} — pozostałość po poprzednim."
+               " Zainstaluj ponownie sterownik.").format(v32=ver32, v=ver))
+    return CheckResult(
+        nazwa, "ok",
+        tr("Zainstalowane (gry 32-bit, Steam)")
+        + (f" — {ver32}" if ver32 else ""))
+
+
 def _check_modeset() -> CheckResult:
     val = read_file("/sys/module/nvidia_drm/parameters/modeset").strip()
     if val == "Y":
@@ -499,6 +683,22 @@ def _check_dkms() -> CheckResult:
     return CheckResult("DKMS", "ok", "; ".join(nvidia_lines))
 
 
+# The open kernel modules print their start-up banner ("NVRM: loading NVIDIA
+# UNIX Open Kernel Module ...") at err level, so it lands in every
+# `journalctl -p err` — a greeting, not an error. testy/weryfikacja.sh drops
+# the same line (CachyOS, Pop!_OS, 2026-07/11).
+_KERNEL_LOG_NOISE = re.compile(r"NVRM: loading NVIDIA UNIX")
+
+
+def _driver_log_errors(lines: list[str]) -> list[str]:
+    """Kernel log lines about the GPU driver, minus the known start-up banner."""
+    return [
+        l for l in lines
+        if re.search(r"nvrm|nvidia|nouveau", l, re.I)
+        and not _KERNEL_LOG_NOISE.search(l)
+    ]
+
+
 def _check_kernel_log() -> CheckResult:
     """Searches for NVRM/nouveau errors in the current boot's kernel log."""
     # The "-o cat" format returns just the message, without date and hostname —
@@ -512,10 +712,7 @@ def _check_kernel_log() -> CheckResult:
         return CheckResult(
             tr("Log jądra"), "info", tr("Brak dostępu do journalctl — pominięto")
         )
-    errors = [
-        l for l in out.splitlines()
-        if re.search(r"nvrm|nvidia|nouveau", l, re.I)
-    ]
+    errors = _driver_log_errors(out.splitlines())
     if errors:
         return CheckResult(
             tr("Log jądra"), "uwaga",
@@ -552,12 +749,13 @@ def run_diagnostics() -> list[CheckResult]:
         _check_nvidia_smi(),
         _check_version_match(),
         _check_mixed_install(distro),
-        _check_secure_boot(),
+        _check_secure_boot(distro),
         _check_kernel_headers(),
         _check_nouveau_blacklist(),
         _check_gsp_firmware(),
         _check_gl_env(),
         _check_glvnd(),
+        _check_lib32(distro),
         _check_modeset(),
         _check_dkms(),
         _check_kernel_log(),
@@ -587,3 +785,33 @@ def build_report(results: list[CheckResult], distro: DistroInfo | None = None) -
     lines.append(f"{tr('Podsumowanie:')} {len(problemy)} {tr('błędów')},"
                  f" {len(uwagi)} {tr('ostrzeżeń')}")
     return "\n".join(lines) + "\n"
+
+
+def mok_enroll_key(distro: DistroInfo | None) -> str:
+    """Key the program can enroll on this system: "dkms", "akmods" or ""."""
+    if not distro:
+        return ""
+    if distro.family == "debian" and not distro.ubuntu_based:
+        return "dkms"
+    if distro.family == "debian" and distro.ubuntu_based:
+        # Ubuntu family: only the .run driver is signed with a key of the
+        # machine (Ubuntu's MOK from shim-signed, the certificate
+        # dkms_mok_state already looks at); the repository driver uses
+        # Canonical's modules and needs no key. Without the tools (Pop!_OS
+        # has no mokutil) there is nothing to offer.
+        if os.path.isfile("/usr/bin/nvidia-uninstall") and ubuntu_mok_tools():
+            return "dkms"
+        return ""
+    if distro.family == "fedora" and distro.id == "fedora":
+        return fedora_driver_mok_key()
+    return ""
+
+
+def mok_enroll_offered(distro: DistroInfo) -> bool:
+    """Diagnostics offers "Zgłoś klucz…": plain Debian, Fedora or a .run driver
+    on the Ubuntu family — when the key is not enrolled."""
+    key = mok_enroll_key(distro)
+    if not key:
+        return False
+    state = akmods_mok_state() if key == "akmods" else dkms_mok_state()
+    return state == "not_enrolled"

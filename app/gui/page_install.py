@@ -6,10 +6,10 @@ import os
 import re
 import subprocess
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox,
-    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QProgressBar,
+    QHBoxLayout, QLabel, QMessageBox, QProgressBar,
     QPushButton, QRadioButton, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -19,9 +19,41 @@ from app.core.gpu import (
     driver_description, is_blackwell_or_newer, is_turing_or_newer,
     recommended_driver_info,
 )
-from app.core.installer import InstallOptions, InstallThread
-from app.core.utils import is_linux, system_env, which
+from app.core.installer import (
+    InstallOptions, InstallThread, akmods_key_applies, mok_enrollment_applies,
+    mok_state_for, suse_signed_kmp_applies, ubuntu_run_signing_applies,
+    ubuntu_signed_applies,
+)
+from app.core.utils import (
+    dpkg_has_i386, is_linux, module_signatures_enforced, secure_boot_enabled,
+    system_env, ubuntu_mok_tools, which,
+)
+from app.gui.dialogs import ask_mok_password, ask_sudo_password, mokmanager_steps
 from app.i18n import tr, tr_prefix
+
+
+class _WrapHeight(QObject):
+    """Keeps a word-wrapped label tall enough for all of its lines.
+
+    Qt does not pass a wrapped label's height-for-width up through nested
+    layouts, so when the window is not tall enough the label got less height
+    than its text needs — the NVK description was drawn with its first and
+    last line cut in half (Debian 13, 2026-10-29). On every resize and text
+    change the minimum height follows the height the current width needs.
+    """
+
+    def eventFilter(self, obj, event):  # noqa: N802 — Qt API
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.FontChange,
+                            QEvent.Type.StyleChange):
+            self.fit(obj)
+        return False
+
+    @staticmethod
+    def fit(label: QLabel) -> None:
+        """Applies the height the label's text needs at its current width."""
+        need = label.heightForWidth(label.width())
+        if need > 0 and need != label.minimumHeight():
+            label.setMinimumHeight(need)
 
 
 def _tr_step(label: str) -> str:
@@ -52,6 +84,9 @@ class InstallPage(QWidget):
     """The program's main page: detected system + fully automatic installation."""
 
     sig_system_changed = Signal()  # after install — the main window refreshes detection
+    # True when an installation starts, False when it ends — Diagnostics must
+    # not run a second root script (key enrollment) meanwhile (audit 1.2.0, D6)
+    sig_install_running = Signal(bool)
 
     def __init__(self, cfg: dict | None = None, parent=None):
         super().__init__(parent)
@@ -59,6 +94,11 @@ class InstallPage(QWidget):
         self._state: dict = {}          # detection result from main_window
         self._install_thread = None
         self._version_thread = None
+        # Repository packages detected by VersionThread; None = not fetched
+        # yet. Needed when the package list stays hidden (one entry or none)
+        # — the plan's fallback is a hardcoded nvidia-driver-580 (audit
+        # 1.2.0, W7), a closed driver that does not drive an RTX 50xx.
+        self._repo_pakiety: list[str] | None = None
         self._build_ui()
 
     # ------------------------------------------------------------------ UI
@@ -150,18 +190,29 @@ class InstallPage(QWidget):
         self._frame_repo = _method_frame(self.rb_repo, repo_row)
         m_lay.addWidget(self._frame_repo)
 
-        # .run file: branch selection (Production / New Feature / Beta / Legacy)
+        # .run file: series (620, 615, …, 580 Legacy, …) and its versions —
+        # every version from NVIDIA's archive, not only the newest per branch
         run_row = QHBoxLayout()
         run_row.addSpacing(24)
-        self.combo_run = QComboBox()
+        self.combo_run = QComboBox()       # series; data = "620"
         self.combo_run.setMinimumWidth(280)
         self.combo_run.addItem(tr("Pobieranie listy wersji..."), "")
-        self.combo_run.currentIndexChanged.connect(self._update_open_checkbox)
+        self.combo_run.currentIndexChanged.connect(self._fill_run_versions)
         run_row.addWidget(self.combo_run)
+        self.combo_run_ver = QComboBox()   # versions of the series; data = "620.73.04"
+        self.combo_run_ver.currentIndexChanged.connect(self._update_open_checkbox)
+        # room for the version list reserved before it arrives — otherwise the
+        # window grew wider a second after it appeared (CachyOS, 2026-12-04)
+        self.combo_run_ver.setMinimumWidth(self._run_ver_width([]))
+        run_row.addWidget(self.combo_run_ver)
+        # card architecture / offline notice — wraps into the free room of
+        # the row instead of widening the window when it appears
         self.lbl_run_warn = QLabel("")
         self.lbl_run_warn.setObjectName("dim")
-        run_row.addWidget(self.lbl_run_warn)
-        run_row.addStretch()
+        self.lbl_run_warn.setWordWrap(True)
+        self._wrap_height = _WrapHeight(self)
+        self.lbl_run_warn.installEventFilter(self._wrap_height)
+        run_row.addWidget(self.lbl_run_warn, 1)
         self._frame_run = _method_frame(self.rb_run, run_row)
         m_lay.addWidget(self._frame_run)
 
@@ -174,6 +225,7 @@ class InstallPage(QWidget):
         )
         self.lbl_nvk.setObjectName("dim")
         self.lbl_nvk.setWordWrap(True)
+        self.lbl_nvk.installEventFilter(self._wrap_height)
         nvk_row.addWidget(self.lbl_nvk)
         self._frame_nvk = _method_frame(self.rb_nvk, nvk_row)
         m_lay.addWidget(self._frame_nvk)
@@ -276,9 +328,11 @@ class InstallPage(QWidget):
             )
         self._opis_nvk = opis_nvk  # base — the Mesa version is added after fetching
         self.lbl_nvk.setText(opis_nvk)
+        _WrapHeight.fit(self.lbl_nvk)
         self._update_method_widgets()
 
         # Fetch the available versions in the background
+        self._repo_pakiety = None
         self._version_thread = VersionThread(distro, self)
         self._version_thread.sig_versions.connect(self._on_versions)
         self._version_thread.start()
@@ -299,6 +353,7 @@ class InstallPage(QWidget):
                 getattr(self, "_opis_nvk", self.lbl_nvk.text())
                 + f"\n{tr('Wykryta wersja:')} Mesa {mesa_version}"
             )
+            _WrapHeight.fit(self.lbl_nvk)
         gpus = self._state.get("gpus", [])
         # The recommendation is computed for the first card (the most common case)
         rec = (
@@ -307,74 +362,60 @@ class InstallPage(QWidget):
                   "min_major": None}
         )
 
-        # .run branches
+        # .run series — the whole archive, labelled with NVIDIA's branch names
+        self._run_versions = run_versions
+        names = {
+            "production": tr("Production (stabilna)"),
+            "new_feature": tr("New Feature"),
+            "beta": tr("Beta"),
+            "legacy": tr("Legacy"),
+        }
+        rec_series = self._recommended_series(run_versions, rec, bool(gpus))
+        self.combo_run.blockSignals(True)
         self.combo_run.clear()
         rec_index = -1
-        branches = [
-            ("production", tr("Production (stabilna)")),
-            ("new_feature", tr("New Feature")),
-            ("beta", tr("Beta")),
-        ]
-        for key, label in branches:
-            ver = run_versions.get(key)
-            if not ver:
-                continue
-            try:
-                major = int(ver.split(".")[0])
-            except ValueError:
-                major = 0
-            text = f"{label} — {ver}"
-            if rec["legacy"]:
-                # Old card — new branches don't support it
-                text += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
-            elif rec["min_major"] and major < rec["min_major"]:
-                # New card — branches older than its architecture never knew it
-                text += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
-            elif rec["max_major"] and major > rec["max_major"]:
-                # Maxwell/Pascal/Volta: branches newer than 580 dropped their
-                # support (official — 595.71.05 removed those architectures)
-                text += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
-            elif gpus and key == "production" and rec_index < 0:
+        for entry in run_versions.get("serie", []):
+            seria = entry["seria"]
+            text = f"{seria}.xx"
+            if entry["etykieta"]:
+                text += f" — {names[entry['etykieta']]}"
+            if seria == rec_series:
                 text += "  ★ " + tr("(zalecana dla Twojej karty)")
                 rec_index = self.combo_run.count()
-            self.combo_run.addItem(text, ver)
-
-        for ver in run_versions.get("legacy", []):
-            seria = ver.split(".")[0]
-            text = f"{tr('Legacy')} {seria}.xx — {ver}"
-            if rec["legacy"] == seria:
-                text += "  ★ " + tr("(zalecana dla Twojej karty)")
-                rec_index = self.combo_run.count()
-            elif rec["max_major"] and seria == str(rec["max_major"]):
-                # A series-capped card (Maxwell/Pascal/Volta ≤ 580): its branch
-                # lives on the legacy list since the 590/595 release — without
-                # this star such a card would get NO recommendation at all
-                text += "  ★ " + tr("(zalecana dla Twojej karty)")
-                rec_index = self.combo_run.count()
-            elif rec["min_major"] and int(seria) < rec["min_major"]:
-                # Legacy branch older than the card's architecture — without
-                # this an RTX 50xx was offered 340.108 with no warning at all
+            elif gpus and not self._series_supported(int(seria), rec):
                 text += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
-            self.combo_run.addItem(text, ver)
-        if rec_index >= 0:
-            self.combo_run.setCurrentIndex(rec_index)
-        if not run_versions.get("online"):
-            self.combo_run.addItem(
-                tr("(brak internetu — wersje zapasowe)"), ""
-            )
+            self.combo_run.addItem(text, seria)
+        if rec_index < 0:
+            # No card or no recommendation: the Production series, else the newest
+            rec_index = next(
+                (i for i, e in enumerate(run_versions.get("serie", []))
+                 if e["etykieta"] == "production"), 0)
+        self.combo_run.setCurrentIndex(rec_index)
+        self.combo_run.blockSignals(False)
+        self._fill_run_versions()
 
         # Info about the detected architecture next to the branch list
         # (proper names like Kepler/Fermi are passed through by tr() unchanged)
+        info = []
         if rec["arch"]:
-            self.lbl_run_warn.setText(
-                tr("Architektura karty:") + f" {tr(rec['arch'])}"
-            )
+            info.append(tr("Architektura karty:") + f" {tr(rec['arch'])}")
+        if not run_versions.get("online"):
+            # Archive unreachable: the last fetched list, or the built-in one
+            info.append(
+                tr("lista z") + " " + self._date_pl(run_versions["z_pamieci"])
+                + " — " + tr("brak połączenia")
+                if run_versions.get("z_pamieci")
+                else tr("(brak internetu — wersje zapasowe)"))
+        self.lbl_run_warn.setText(" · ".join(info))
+        _WrapHeight.fit(self.lbl_run_warn)
 
         # Driver update notice — reuses the data fetched above, no extra traffic
         self._update_notice(run_versions, rec)
 
         # Repository
         distro = self._state.get("distro")
+        self._repo_pakiety = [str(rv.get("pakiet", "")) for rv in repo_versions
+                              if rv.get("pakiet")]
         if repo_versions:
             # Series ceiling of the detected card (Legacy 470/390/340 or
             # Maxwell/Pascal/Volta ≤ 580) — repository entries above it get
@@ -442,8 +483,14 @@ class InstallPage(QWidget):
             ):
                 # Plain Debian: package source selection. The Debian repo ends
                 # at series 550, so for RTX 50xx the official NVIDIA repository
-                # is recommended (and required).
+                # is recommended (and required). Series 550 is also no longer
+                # maintained and carries known security issues (Debian wiki
+                # NvidiaGraphicsDrivers, 2026-10), so every card the NVIDIA
+                # repo supports (Turing+) gets it as the recommendation too.
+                # Pre-Turing cards stay on the Debian repo: the NVIDIA repo
+                # carries only 590+ branches, which dropped them.
                 blackwell = any(is_blackwell_or_newer(g.name, g.pci_id) for g in gpus)
+                turing = any(is_turing_or_newer(g.name, g.pci_id) for g in gpus)
                 self.lbl_repo_info.setText(tr("Źródło pakietów:"))
                 self.combo_repo.setVisible(True)
                 self.combo_repo.clear()
@@ -453,21 +500,45 @@ class InstallPage(QWidget):
                         label = (tr("Repozytorium NVIDIA")
                                  + f" — {rv['pakiet']} ({rv['wersja']})")
                         m = re.search(r"\b(\d{3})\b", str(rv.get("wersja", "")))
+                        # Pre-Turing card (GTX 9xx/10xx, Titan V, older): the
+                        # NVIDIA repo for Debian carries only 590+ branches
+                        # (debian13, 2026-10-29: oldest 590.44.01, no 580 and
+                        # no nvidia-driver-pinning-580), none of which drive
+                        # such a card — the item is locked, not just marked.
+                        # Also when the version is unknown (offline).
+                        unsupported = bool(gpus) and not turing
                         if blackwell:
                             label += "  ★ " + tr("(wymagane dla RTX 50xx)")
-                        elif cap and m and int(m.group(1)) > cap:
+                        elif unsupported or (cap and m and int(m.group(1)) > cap):
                             # NVIDIA repo carries only the newest series —
                             # too new for a series-capped card (e.g. Pascal)
                             label += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
+                        elif turing:
+                            label += "  ★ " + tr("(zalecane)")
                     else:
                         label = (tr("Repozytorium Debiana")
                                  + f" — {rv['pakiet']} ({rv['wersja']})")
                         if blackwell:
                             label += "  ⚠ " + tr("(nie obsługuje RTX 50xx)")
+                        elif turing:
+                            label += "  ⚠ " + tr("(seria 550 bez poprawek bezpieczeństwa)")
                         else:
                             label += "  ★ " + tr("(zalecane)")
                     self.combo_repo.addItem(label, src)
-                    if (src == "nvidia") == blackwell:
+                    if src == "nvidia" and bool(gpus) and not turing:
+                        idx = self.combo_repo.count() - 1
+                        self.combo_repo.model().item(idx).setEnabled(False)
+                        self.combo_repo.setItemData(
+                            idx,
+                            tr("Repozytorium NVIDIA dla Debiana ma tylko sterowniki"
+                               " 590 i nowsze, które nie obsługują już Twojej karty"
+                               " — użyj Repozytorium Debiana albo metody .run"
+                               " z zalecaną wersją."),
+                            Qt.ItemDataRole.ToolTipRole,
+                        )
+                    # an unrecognized card counts as new (Turing+), like
+                    # everywhere else in the program
+                    if (src == "nvidia") == (turing or not gpus):
                         self.combo_repo.setCurrentIndex(self.combo_repo.count() - 1)
             else:
                 rv = repo_versions[0]
@@ -502,15 +573,84 @@ class InstallPage(QWidget):
                      " z zalecaną wersją.")
             )
 
+    @staticmethod
+    def _date_pl(iso: str) -> str:
+        """2026-11-20 → 20.11.2026 (anything else unchanged)."""
+        parts = iso.split("-")
+        return ".".join(reversed(parts)) if len(parts) == 3 else iso
+
+    @staticmethod
+    def _series_supported(major: int, rec: dict) -> bool:
+        """Whether the card works with a driver series (architecture limits)."""
+        if rec["legacy"]:
+            # Old card: only its legacy series (newer ones dropped it)
+            return major <= int(rec["legacy"])
+        if rec["min_major"] and major < rec["min_major"]:
+            return False   # series older than the card's architecture
+        if rec["max_major"] and major > rec["max_major"]:
+            return False   # Maxwell/Pascal/Volta: branches after 580 dropped them
+        return True
+
+    def _recommended_series(self, run_versions: dict, rec: dict,
+                            have_card: bool) -> str:
+        """Series to star: the card's legacy branch, its capped branch,
+        or Production — the newest supported series when NVIDIA's labels
+        are missing. "" without a detected card."""
+        if not have_card:
+            return ""
+        serie = run_versions.get("serie", [])
+        present = {e["seria"] for e in serie}
+        if rec["legacy"]:
+            return rec["legacy"] if rec["legacy"] in present else ""
+        if rec["max_major"] and str(rec["max_major"]) in present:
+            return str(rec["max_major"])
+        prod = next((e["seria"] for e in serie if e["etykieta"] == "production"), "")
+        if prod and self._series_supported(int(prod), rec):
+            return prod
+        return next((e["seria"] for e in serie
+                     if e["etykieta"] != "beta"
+                     and self._series_supported(int(e["seria"]), rec)), "")
+
+    def _run_ver_width(self, texts: list[str]) -> int:
+        """Minimum width of the version list: its longest entry, but never
+        less than a typical one ("620.85.02  (najnowsza)"), so filling the
+        list does not widen the window. Measured rather than left to
+        AdjustToContents — the theme's padding and arrow cut "(najnowsza)"
+        short."""
+        fm = self.combo_run_ver.fontMetrics()
+        samples = [f"000.000.00  ({tr('najnowsza')})", f"000.000.00  ({tr('Beta')})"]
+        return max(fm.horizontalAdvance(t) for t in samples + texts) + 60
+
+    def _fill_run_versions(self) -> None:
+        """Fills the version list of the selected series (newest first)."""
+        seria = self.combo_run.currentData() or ""
+        entry = next((e for e in getattr(self, "_run_versions", {}).get("serie", [])
+                      if e["seria"] == seria), None)
+        beta = getattr(self, "_run_versions", {}).get("beta")
+        self.combo_run_ver.blockSignals(True)
+        self.combo_run_ver.clear()
+        for i, ver in enumerate(entry["wersje"] if entry else []):
+            text = ver
+            if ver == beta:
+                text += f"  ({tr('Beta')})"
+            elif i == 0:
+                text += f"  ({tr('najnowsza')})"
+            self.combo_run_ver.addItem(text, ver)
+        self.combo_run_ver.blockSignals(False)
+        self.combo_run_ver.setMinimumWidth(self._run_ver_width(
+            [self.combo_run_ver.itemText(i) for i in range(self.combo_run_ver.count())]))
+        self.combo_run_ver.setEnabled(self.rb_run.isChecked() and bool(entry))
+        self._update_open_checkbox()
+
     def _update_notice(self, run_versions: dict, rec: dict) -> None:
         """Shows a notice when a newer driver suitable for the card is available.
 
         Applies only to the installed proprietary / open-kernel driver — with
         nouveau/NVK updates arrive with the system (Mesa/kernel), and without
-        internet the fetched versions are fallbacks, not facts. The comparison
-        target respects the card's architecture: Legacy cards are compared with
-        their Legacy branch, and cards with a series cap (e.g. Maxwell/Pascal
-        ≤ 580) are not urged onto a branch that dropped their support.
+        a fresh archive list the versions are not facts. The comparison
+        target respects the card's architecture: the newest release of the
+        recommended series (Production, the card's Legacy branch, or 580.xx
+        for Maxwell/Pascal/Volta) — never a branch that dropped the card.
         """
         driver = self._state.get("driver", {})
         installed = driver.get("wersja", "")
@@ -518,31 +658,9 @@ class InstallPage(QWidget):
         if (driver.get("typ") not in ("proprietary", "open-kernel")
                 or not installed or not run_versions.get("online")):
             return
-
-        target = run_versions.get("production") or ""
-        if rec["legacy"]:
-            target = next(
-                (v for v in run_versions.get("legacy", [])
-                 if v.split(".")[0] == rec["legacy"]), "",
-            )
-        elif rec["max_major"]:
-            # Series-capped card: compare with the newest release of ITS branch
-            # (580.xx still gets updates on the legacy list) — production above
-            # the cap must not be the target, but "no notice at all" would hide
-            # real 580.x updates from Maxwell/Pascal/Volta owners
-            cap = str(rec["max_major"])
-            target = next(
-                (v for v in run_versions.get("legacy", [])
-                 if v.split(".")[0] == cap), "",
-            )
-            if not target:
-                prod = run_versions.get("production") or ""
-                try:
-                    if prod and int(prod.split(".")[0]) <= rec["max_major"]:
-                        target = prod
-                except ValueError:
-                    pass
-
+        seria = self._recommended_series(run_versions, rec, True)
+        target = next((e["wersje"][0] for e in run_versions.get("serie", [])
+                       if e["seria"] == seria), "")
         if target and nvidia_versions.is_newer(target, installed):
             self.lbl_update.setText(
                 f"⬆ <b>{tr('Dostępna nowsza wersja sterownika:')} {target}</b>"
@@ -554,6 +672,8 @@ class InstallPage(QWidget):
     def _update_method_widgets(self) -> None:
         """Enables/disables widgets depending on the selected installation method."""
         self.combo_run.setEnabled(self.rb_run.isChecked())
+        self.combo_run_ver.setEnabled(self.rb_run.isChecked()
+                                      and self.combo_run_ver.count() > 0)
         self.combo_repo.setEnabled(self.rb_repo.isChecked())
 
         # Highlight the frame of the selected method (the QSS reads the property)
@@ -597,13 +717,13 @@ class InstallPage(QWidget):
                 tr("Otwarte moduły wymagają karty RTX 20xx lub nowszej.")
             )
             return
-        if (
+        plain_debian_repo = (
             self.rb_repo.isChecked()
             and distro is not None
             and distro.family == "debian"
             and not distro.ubuntu_based
-            and self.combo_repo.currentData() != "nvidia"
-        ):
+        )
+        if plain_debian_repo and self.combo_repo.currentData() != "nvidia":
             # The Debian repository has no simple open variant —
             # only the official NVIDIA repository has it (nvidia-open)
             self.chk_open.setEnabled(False)
@@ -613,9 +733,21 @@ class InstallPage(QWidget):
                    " źródło Repozytorium NVIDIA albo metodę .run.")
             )
             return
+        if plain_debian_repo:
+            # ...and the NVIDIA repository has only the open one: its
+            # cuda-drivers and nvidia-driver both pull nvidia-open /
+            # nvidia-kernel-open-dkms (debian13, 2026-10-29), so an unticked
+            # box still installed open modules. Locked on, honestly.
+            self.chk_open.setEnabled(False)
+            self.chk_open.setChecked(True)
+            self.chk_open.setToolTip(
+                tr("Repozytorium NVIDIA dla Debiana instaluje wyłącznie otwarte"
+                   " moduły — zamknięte daje Repozytorium Debiana albo metoda .run.")
+            )
+            return
         if self.rb_run.isChecked():
             # Old branches (Legacy < 515) have no open modules
-            ver = self.combo_run.currentData() or ""
+            ver = self.combo_run_ver.currentData() or ""
             if ver and not nvidia_versions.open_module_flag(ver):
                 self.chk_open.setEnabled(False)
                 self.chk_open.setChecked(False)
@@ -623,6 +755,11 @@ class InstallPage(QWidget):
                     tr("Ta wersja sterownika nie obsługuje modułów otwartych.")
                 )
                 return
+        # Coming back from a branch that forced the box off (Debian repo
+        # source, a Legacy .run, NVK): restore the card's default instead of
+        # leaving the forced "off"
+        if not self.chk_open.isEnabled():
+            self.chk_open.setChecked(turing or not gpus)
         self.chk_open.setEnabled(True)
         self.chk_open.setToolTip("")
 
@@ -682,7 +819,7 @@ class InstallPage(QWidget):
                 " zainstalowane z oficjalnych backportów Debiana."
             )
         elif method == "run":
-            opts.run_version = self.combo_run.currentData() or ""
+            opts.run_version = self.combo_run_ver.currentData() or ""
             if not opts.run_version:
                 QMessageBox.warning(
                     self, tr("Brak wersji"),
@@ -690,14 +827,50 @@ class InstallPage(QWidget):
                 )
                 return
             opis += f" ({opts.run_version})"
-            # Warning for old Legacy branches
+            # Warning for old Legacy branches — 470 included: NVIDIA stopped
+            # supporting it in 2024, so current kernels are beyond its reach
             try:
-                if int(opts.run_version.split(".")[0]) < 470:
+                if int(opts.run_version.split(".")[0]) <= 470:
                     opis += "\n\n⚠ " + tr(
-                        "Gałęzie Legacy mogą nie zbudować się na nowych jądrach 6.x."
+                        "Gałęzie Legacy (470 i starsze) nie są już wspierane przez"
+                        " NVIDIĘ i mogą nie zbudować się na nowych jądrach."
                     )
             except ValueError:
                 pass
+            # Debian family without i386: the driver's 32-bit libraries need
+            # the architecture (see _DEBIAN_RUN_LIB32) — the user decides
+            if distro.family == "debian" and is_linux() and not dpkg_has_i386():
+                odp32 = QMessageBox.question(
+                    self, tr("Biblioteki 32-bit"),
+                    tr("W systemie nie jest włączona architektura i386, więc"
+                       " sterownik nie zainstaluje swoich bibliotek 32-bit."
+                       " Bez nich gry 32-bit (część gier w Steamie, Wine,"
+                       " Proton) nie skorzystają z karty NVIDIA.\n\nWłączyć"
+                       " architekturę i386 i zainstalować biblioteki 32-bit?"),
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+                )
+                opts.enable_i386 = odp32 == QMessageBox.Yes
+                if opts.enable_i386:
+                    opis += "\n" + tr("Z bibliotekami 32-bit (architektura i386).")
+        elif method == "repo" and distro.ubuntu_based and not self.combo_repo.isVisible():
+            # No list to choose from: one detected package goes in as it is;
+            # none (yet) stops here instead of the plan's nvidia-driver-580
+            if self._repo_pakiety is None:
+                QMessageBox.information(
+                    self, tr("Wykrywanie pakietów"),
+                    tr("Lista sterowników z repozytorium jeszcze się wczytuje"
+                       " — spróbuj ponownie za chwilę."))
+                return
+            if not self._repo_pakiety:
+                QMessageBox.warning(
+                    self, tr("Brak pakietu sterownika"),
+                    tr("Nie udało się wykryć pakietu sterownika w repozytorium."
+                       " Odśwież listę pakietów (sudo apt update) i sprawdź"
+                       " połączenie z internetem, a potem uruchom program"
+                       " ponownie."))
+                return
+            opts.repo_package = self._repo_pakiety[0]
+            opis += f" ({opts.repo_package})"
         elif method == "repo" and self.combo_repo.isVisible():
             data = self.combo_repo.currentData() or ""
             if distro.ubuntu_based:
@@ -736,6 +909,128 @@ class InstallPage(QWidget):
         if odp != QMessageBox.Yes:
             return
 
+        # Secure Boot: the driver module must be signed by a key the firmware
+        # trusts. On plain Debian the program enrolls the DKMS key the way the
+        # Debian wiki describes (mokutil --import, confirmed at the next boot),
+        # on plain Fedora the way RPM Fusion does (akmods key for the
+        # repository); elsewhere it only says so honestly before anything is
+        # changed.
+        def nazwa_klucza(tekst: str) -> str:
+            return tekst.replace("DKMS", "akmods") if akmods_key_applies(opts) else tekst
+
+        # Ubuntu family, .run: Ubuntu's MOK, only with its tools in place
+        # (Pop!_OS 24.04 has no mokutil — the warning stays there)
+        own_key = mok_enrollment_applies(opts) and (
+            not ubuntu_run_signing_applies(opts) or ubuntu_mok_tools())
+        if method != "nvk" and secure_boot_enabled():
+            mok_state = mok_state_for(opts) if own_key else ""
+            if mok_state == "enrolled":
+                # the firmware already trusts the DKMS key (enrolled earlier,
+                # e.g. from Diagnostics before Secure Boot was turned on):
+                # modules DKMS signs will load — nothing to ask or enroll
+                pass
+            elif mok_state == "pending":
+                QMessageBox.information(
+                    self, tr("Secure Boot jest włączony"),
+                    nazwa_klucza(tr("Klucz DKMS czeka już na potwierdzenie. Po instalacji"
+                                    " i restarcie zatwierdź go na niebieskim ekranie"
+                                    " MokManager hasłem ustalonym przy zgłoszeniu.")),
+                )
+            elif own_key:
+                opts.mok_password_hash = ask_mok_password(self, nazwa_klucza(tr(
+                    "Secure Boot jest włączony. Sterownik zostanie podpisany kluczem"
+                    " DKMS, a program zgłosi ten klucz do zaufanych (MOK).\n\n"
+                    "Ustal teraz hasło jednorazowe (min. 8 znaków, tylko litery"
+                    " i cyfry). Po restarcie pojawi się niebieski ekran MokManager"
+                    " — tam wpiszesz to hasło jeden raz, żeby potwierdzić klucz."
+                    " Zapisz je sobie: MokManager ma układ klawiatury US.")))
+                if not opts.mok_password_hash:
+                    return
+            elif ubuntu_signed_applies(opts):
+                odp = QMessageBox.information(
+                    self, tr("Secure Boot jest włączony"),
+                    tr("Sterownik zostanie zainstalowany z gotowymi modułami jądra"
+                       " podpisanymi przez Canonical — tak, jak zaleca Ubuntu przy"
+                       " Secure Boot. Nie trzeba zgłaszać żadnego klucza ani"
+                       " wpisywać hasła po restarcie. Moduł zbudowany przez DKMS"
+                       " (jeśli jest) zostanie usunięty."),
+                    QMessageBox.Ok | QMessageBox.Cancel, QMessageBox.Ok,
+                )
+                if odp != QMessageBox.Ok:
+                    return
+                opts.ubuntu_signed_modules = True
+            elif not module_signatures_enforced():
+                # CachyOS + sbctl, 11.11.2026: Secure Boot guards only the
+                # boot chain, the kernel loads unsigned modules — repository
+                # and .run drivers both worked. Decided by the kernel's own
+                # state, not the distribution name.
+                odp = QMessageBox.information(
+                    self, tr("Secure Boot jest włączony"),
+                    tr("Jądro tego systemu nie wymaga podpisanych modułów"
+                       " (Secure Boot pilnuje tu tylko startu systemu), więc"
+                       " sterownik załaduje się normalnie. Nie trzeba zgłaszać"
+                       " żadnego klucza."),
+                    QMessageBox.Ok | QMessageBox.Cancel, QMessageBox.Ok,
+                )
+                if odp != QMessageBox.Ok:
+                    return
+            elif not suse_signed_kmp_applies(opts):
+                odp = QMessageBox.warning(
+                    self, tr("Secure Boot jest włączony"),
+                    tr("Na tej dystrybucji program nie zgłasza jeszcze klucza"
+                       " modułu do Secure Boot. Moduł nvidia może nie zostać"
+                       " załadowany po restarcie (obraz na procesorze albo"
+                       " czarny ekran). Wyłączenie Secure Boot w UEFI cofa"
+                       " ten problem.") + "\n\n" + tr("Kontynuować mimo to?"),
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                )
+                if odp != QMessageBox.Yes:
+                    return
+
+        # Secure Boot OFF on plain Debian: a driver built and signed by DKMS
+        # works now, but turning Secure Boot on later (by hand, or a BIOS
+        # update / reset) leaves the module rejected and nouveau blocked — a
+        # black screen, with this program not even running to say why
+        # (Debian 13, 2026-10-31). The Debian wiki enrolls the DKMS key BEFORE
+        # Secure Boot is switched on, so the user is offered exactly that,
+        # in the same installation; declining only leaves a reminder.
+        self._mok_reminder = False
+        self._mok_reminder_akmods = akmods_key_applies(opts)
+        if (method != "nvk" and not opts.mok_password_hash
+                and not secure_boot_enabled() and mok_enrollment_applies(opts)
+                and not ubuntu_run_signing_applies(opts)
+                and is_linux() and os.path.isdir("/sys/firmware/efi")
+                and which("mokutil")
+                and mok_state_for(opts) in ("", "not_enrolled")):
+            if distro.family == "fedora":
+                zapas = tr("Secure Boot jest teraz wyłączony, więc sterownik zadziała"
+                           " od razu. Jeśli jednak kiedyś zostanie włączony (ręcznie"
+                           " albo przez aktualizację lub reset BIOS-u), system uruchomi"
+                           " się z czarnym ekranem — chyba że klucz sterownika będzie"
+                           " wcześniej zgłoszony do zaufanych (MOK).\n\nZgłosić klucz"
+                           " teraz? To jedno hasło jednorazowe i jeden niebieski ekran"
+                           " po restarcie.")
+            else:
+                zapas = tr("Secure Boot jest teraz wyłączony, więc sterownik zadziała"
+                           " od razu. Jeśli jednak kiedyś zostanie włączony (ręcznie"
+                           " albo przez aktualizację lub reset BIOS-u), system uruchomi"
+                           " się z czarnym ekranem — chyba że klucz sterownika będzie"
+                           " wcześniej zgłoszony do zaufanych (MOK), jak zaleca wiki"
+                           " Debiana.\n\nZgłosić klucz teraz? To jedno hasło"
+                           " jednorazowe i jeden niebieski ekran po restarcie.")
+            odp = QMessageBox.question(
+                self, tr("Secure Boot — zgłosić klucz na zapas?"), zapas,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+            )
+            if odp == QMessageBox.Yes:
+                opts.mok_password_hash = ask_mok_password(self, tr(
+                    "Ustal hasło jednorazowe (min. 8 znaków, tylko litery"
+                    " i cyfry). Po restarcie pojawi się niebieski ekran"
+                    " MokManager — tam wpiszesz to hasło jeden raz, żeby"
+                    " potwierdzić klucz. Zapisz je sobie: MokManager ma"
+                    " układ klawiatury US."))
+            self._mok_reminder = not opts.mok_password_hash
+
         # Without pkexec (e.g. Debian without the pkexec package) the GUI
         # collects the password, and the installation falls back to sudo -S
         sudo_pw = ""
@@ -747,7 +1042,9 @@ class InstallPage(QWidget):
                        " pakiet pkexec (polkit) i spróbuj ponownie."),
                 )
                 return
-            sudo_pw = self._ask_sudo_password()
+            sudo_pw = ask_sudo_password(self, tr(
+                "W systemie nie ma pkexec — podaj hasło administratora"
+                " (sudo), aby przeprowadzić instalację:"))
             if not sudo_pw:
                 return
 
@@ -763,36 +1060,11 @@ class InstallPage(QWidget):
         self._install_thread.sig_download.connect(self._on_download)
         self._install_thread.sig_finished.connect(self._on_finished)
         self._install_thread.start()
+        self.sig_install_running.emit(True)
 
     def is_installing(self) -> bool:
         """Whether an installation is running right now (the window must not close)."""
         return self._install_thread is not None and self._install_thread.isRunning()
-
-    def _ask_sudo_password(self) -> str:
-        """Asks for the administrator password and verifies it via sudo.
-
-        Returns the verified password or an empty string after cancellation.
-        """
-        while True:
-            pw, ok = QInputDialog.getText(
-                self, tr("Hasło administratora"),
-                tr("W systemie nie ma pkexec — podaj hasło administratora"
-                   " (sudo), aby przeprowadzić instalację:"),
-                QLineEdit.Password,
-            )
-            if not ok:
-                return ""
-            # -k forces fresh authorization, -p "" disables the text prompt
-            wynik = subprocess.run(
-                ["sudo", "-S", "-k", "-p", "", "true"],
-                input=pw + "\n", text=True, capture_output=True,
-            )
-            if pw and wynik.returncode == 0:
-                return pw
-            QMessageBox.warning(
-                self, tr("Błędne hasło"),
-                tr("Hasło nie zostało przyjęte przez sudo — spróbuj ponownie."),
-            )
 
     def _on_log(self, line: str) -> None:
         self.log.append(line)
@@ -811,10 +1083,42 @@ class InstallPage(QWidget):
 
     def _on_finished(self, ok: bool, message: str) -> None:
         self.btn_install.setEnabled(True)
+        self.sig_install_running.emit(False)
         self.sig_system_changed.emit()
         if ok:
             self.progress.setValue(100)
             self.lbl_step.setText(tr("Instalacja zakończona pomyślnie."))
+            if getattr(self._install_thread, "mok_pending", False):
+                # Skipping MokManager with Secure Boot on leaves the module
+                # rejected and nouveau blacklisted — a black screen, not a
+                # desktop "without the driver" (Debian 13, 2026-10-31). With
+                # Secure Boot off (the "spare" key) nothing breaks yet.
+                if secure_boot_enabled():
+                    tekst = mokmanager_steps() + "\n\n" + tr(
+                        "Jeśli ten ekran minie, klucz nie zostanie zaufany i moduł"
+                        " nvidia się nie załaduje — zobaczysz czarny ekran albo"
+                        " pulpit bez przyspieszenia grafiki. Wtedy wyłącz Secure"
+                        " Boot w UEFI, uruchom system, zgłoś klucz ponownie"
+                        " w Diagnostyce i po potwierdzeniu włącz Secure Boot.")
+                else:
+                    tekst = mokmanager_steps() + "\n\n" + tr(
+                        "Jeśli ten ekran minie, nic się nie zepsuje — Secure Boot"
+                        " jest wyłączony, więc sterownik działa. Klucz trzeba"
+                        " wtedy zgłosić ponownie w Diagnostyce.") + "\n\n" + tr(
+                        "Secure Boot możesz włączyć w UEFI dopiero po"
+                        " potwierdzeniu klucza.")
+                QMessageBox.information(
+                    self, tr("Secure Boot — co zrobić po restarcie"), tekst)
+            elif getattr(self, "_mok_reminder", False):
+                QMessageBox.information(
+                    self, tr("Secure Boot — zanim go włączysz"),
+                    tr("Klucz sterownika nie jest zgłoszony. Zanim kiedykolwiek"
+                       " włączysz Secure Boot w UEFI, otwórz w programie"
+                       " Diagnostykę i kliknij „Zgłoś klucz DKMS (Secure"
+                       " Boot)...” — inaczej system uruchomi się z czarnym"
+                       " ekranem.").replace(
+                           "DKMS", "akmods" if self._mok_reminder_akmods else "DKMS"),
+                )
             odp = QMessageBox.question(
                 self, tr("Sukces"),
                 tr("Sterownik został zainstalowany. Aby zmiany zadziałały,"
@@ -828,8 +1132,28 @@ class InstallPage(QWidget):
                 subprocess.Popen(["systemctl", "reboot"], env=system_env())
         else:
             self.lbl_step.setText(tr("Instalacja nie powiodła się."))
+            ratunek = ""
+            if getattr(self._install_thread, "nouveau_restored", False):
+                # nv_rescue in the script: the old driver was already gone
+                ratunek = "\n\n" + tr(
+                    "Sterownik NVIDIA nie jest zainstalowany — blokada"
+                    " nouveau została zdjęta, system uruchomi się na"
+                    " sterowniku nouveau.") + " " + tr(
+                    "Możesz spróbować ponownie albo wybrać inną metodę.")
             QMessageBox.critical(
                 self, tr("Błąd instalacji"),
-                (message or tr("Nieznany błąd."))
+                (message or tr("Nieznany błąd.")) + ratunek
                 + "\n\n" + tr("Pełny log znajdziesz w zakładce Historia."),
             )
+            if getattr(self._install_thread, "mok_pending", False):
+                # The key went in BEFORE the step that failed (enrolled first
+                # since 2026-11-05/08), so the blue screen comes at the next
+                # boot all the same — unannounced it looks like a fault, and
+                # skipped it means asking for the key again (audit 1.2.0, D2)
+                QMessageBox.information(
+                    self, tr("Secure Boot — co zrobić po restarcie"),
+                    tr("Klucz sterownika został zgłoszony, zanim instalacja się"
+                       " przerwała, więc niebieski ekran MokManager i tak pojawi"
+                       " się przy najbliższym restarcie. Zatwierdź klucz — przyda"
+                       " się przy ponownej instalacji.") + "\n\n"
+                    + mokmanager_steps())

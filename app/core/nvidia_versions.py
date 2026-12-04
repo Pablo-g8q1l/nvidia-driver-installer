@@ -2,49 +2,51 @@
 """Detecting available NVIDIA driver versions.
 
 Two sources:
-  1. .run files — NVIDIA's driver lookup service behind the Unix Drivers
-     page (Production / New Feature / Beta / Legacy); fallback versions
-     when offline.
+  1. .run files — the official archive download.nvidia.com/XFree86/
+     Linux-x86_64/ (every published version, grouped by series), labelled
+     with NVIDIA's driver lookup service (Production / New Feature / Beta /
+     Legacy); the last fetched list from the cache when offline.
   2. Distribution repository — pacman / dnf / apt queries run locally,
      without administrator privileges.
 """
 from __future__ import annotations
 
+import json
 import re
+from datetime import date
 
+from . import utils
 from .distro import DistroInfo
 from .utils import run, which
 
-# NVIDIA page with the current driver versions for Linux
-UNIX_DRIVERS_URL = "https://www.nvidia.com/en-us/drivers/unix/"
-# Fallback source — a text file with the latest version
-LATEST_TXT_URL = "https://download.nvidia.com/XFree86/Linux-x86_64/latest.txt"
+# Official archive: one directory per published .run version. It is the
+# source of the .run list (2026-11-20) — the lookup service names only ONE
+# version per branch and NVIDIA moves or hides branches (595 vanished from the
+# list the day 620 became Production), while the archive keeps everything the
+# program can actually download.
+ARCHIVE_URL = "https://download.nvidia.com/XFree86/Linux-x86_64/"
 # Official NVIDIA APT repository — on plain Debian the only source of packages
 # newer than series 550 (required among others for RTX 50xx cards)
 NVIDIA_REPO_BASE = "https://developer.download.nvidia.com/compute/cuda/repos"
 
-# Fallback versions used only when there is no internet at all.
-# Installation requires the network anyway, so they mainly serve to show the GUI.
-# 580.xx is a legacy branch since the 590/595 release (2026): the last one
-# supporting Maxwell/Pascal/Volta (official NVIDIA announcement, 2025-07) —
-# it still receives updates, unlike the frozen 470/390/340.
-FALLBACK_VERSIONS = {
-    "production": "595.104.02",
-    "new_feature": None,
-    "beta": None,
-    "legacy": ["580.178.04", "470.256.02", "390.157", "340.108"],
-}
-# Newest series on the legacy list — a "main branch" at or below it is stale
+# Fallback list used only on the very first start without internet (no cache
+# yet). Installation requires the network anyway, so it mainly fills the GUI.
+FALLBACK_VERSIONS = ["620.73.04", "615.78.08", "610.57.04", "595.112.07",
+                     "580.196.07", "470.256.02", "390.157", "340.108"]
+# Legacy series: the last ones for their architectures. 580 is the last for
+# Maxwell/Pascal/Volta (official NVIDIA announcement, 2025-07) and still gets
+# updates; 470/390/340 are frozen.
+LEGACY_SERIES = ("580", "470", "390", "340")
+# A Production/New Feature/Beta answer at or below the 580 legacy series is
+# stale (580 moved to the legacy list with the 590/595 release)
 _LEGACY_CEILING = 580
-
-# Branch labels on the NVIDIA page → keys of the result dictionary
-_BRANCH_PATTERNS = {
-    "production": r"Production\s+Branch\s+Version",
-    "new_feature": r"New\s+Feature\s+Branch\s+Version",
-    "beta": r"Beta\s+Version",
-}
-_LEGACY_PATTERN = r"Legacy\s+GPU\s+[Vv]ersion[^:]*:"
+# Series shown in the list: everything from 470 up, plus the frozen legacy
+# 390 and 340. The short-lived series in between (343…465) and older ones do
+# not build on current kernels and nobody needs them over 470/390/340.
+_MIN_SERIES = 470
 _VER_RE = r"(\d{3}\.\d{1,3}(?:\.\d{1,3})?)"
+# Last successfully fetched list — shown when offline instead of the fallbacks
+CACHE_FILE = utils.CACHE_DIR / "wersje-run.json"
 
 # NVIDIA's driver lookup service — the unix page itself asks it for the
 # versions with JavaScript (2026-09: the HTML carries no version numbers
@@ -108,25 +110,6 @@ def download_url(version: str) -> str:
     )
 
 
-def _archive_latest(major: int, timeout: int = 15) -> str:
-    """Newest version of a branch from the official NVIDIA archive index.
-
-    The unix drivers page stopped listing some legacy branches (2026-07 it
-    shows only 470.xx), but download.nvidia.com/XFree86/Linux-x86_64/ keeps
-    a directory per version — the newest one of the given series is the
-    current state of that branch (matters for 580, which still gets updates).
-    """
-    try:
-        html = _http_get("https://download.nvidia.com/XFree86/Linux-x86_64/",
-                         timeout)
-    except Exception:
-        return ""
-    vers = re.findall(rf"\b({major}\.\d{{1,3}}(?:\.\d{{1,3}})?)/", html)
-    if not vers:
-        return ""
-    return max(vers, key=lambda v: [int(x) for x in v.split(".")])
-
-
 def _lookup_version(query: str, timeout: int) -> str:
     """Version returned by NVIDIA's driver lookup service ("" on any failure).
 
@@ -154,106 +137,143 @@ def _series(ver: str) -> int:
         return 0
 
 
-def fetch_run_versions(timeout: int = 15) -> dict:
-    """Fetches the current .run branch versions from NVIDIA.
+def _key(ver: str) -> list[int]:
+    return [int(x) for x in ver.split(".")]
 
-    Sources in order: the driver lookup service the unix page uses, the unix
-    page HTML (older layout with the versions in the text), latest.txt, and
-    finally the hardcoded fallbacks.
+
+def parse_archive(html: str) -> list[str]:
+    """Versions from the archive's directory listing, newest first.
+
+    Only the series the list shows (_MIN_SERIES and up, plus the old legacy
+    ones); "1.0-7184/" style directories and stray links are ignored.
+    """
+    found = set(re.findall(r"href=['\"]" + _VER_RE + r"/['\"]", html))
+    keep = [v for v in found
+            if _series(v) >= _MIN_SERIES or v.split(".")[0] in LEGACY_SERIES]
+    return sorted(keep, key=_key, reverse=True)
+
+
+def fetch_labels(timeout: int = 15) -> dict:
+    """NVIDIA's branch names from the lookup service — only for labelling.
 
     Returns {"production": str|None, "new_feature": ..., "beta": ...,
-    "legacy": [str, ...], "online": bool}.
+    "legacy": str|None}; empty values when the service is down or changed.
+    One failed query means the service is unreachable — the others are
+    skipped instead of waiting out the timeout four times.
     """
-    result = {
-        "production": None,
-        "new_feature": None,
-        "beta": None,
-        "legacy": [],
-        "online": False,
-    }
-    # One failed query means the service is unreachable — skip the others
-    # instead of waiting out the timeout four times
+    labels = {"production": None, "new_feature": None, "beta": None, "legacy": None}
     prod = _lookup_version(_LOOKUP_QUERIES["production"], timeout)
-    if prod:
-        result["production"] = prod
-        for key in ("new_feature", "beta", "legacy"):
-            ver = _lookup_version(_LOOKUP_QUERIES[key], timeout)
-            if ver and key == "legacy":
-                result["legacy"].append(ver)
-            elif ver:
-                result[key] = ver
-        result["online"] = True
-
-    if not result["online"]:
-        try:
-            html = _http_get(UNIX_DRIVERS_URL, timeout)
-
-            # Main branches: the version closest to the branch label
-            for key, label in _BRANCH_PATTERNS.items():
-                m = re.search(label + r".{0,300}?" + _VER_RE, html, re.S | re.I)
-                if m:
-                    result[key] = m.group(1)
-
-            # Legacy branches (470.xx / 390.xx / 340.xx) — there may be several
-            for m in re.finditer(_LEGACY_PATTERN + r".{0,300}?" + _VER_RE,
-                                 html, re.S):
-                ver = m.group(1)
-                if ver not in result["legacy"]:
-                    result["legacy"].append(ver)
-
-            result["online"] = bool(result["production"] or result["legacy"])
-        except Exception:
-            pass  # no internet / page changed — we fall back
-
+    if not prod:
+        return labels
+    labels["production"] = prod
+    for key in ("new_feature", "beta", "legacy"):
+        labels[key] = _lookup_version(_LOOKUP_QUERIES[key], timeout) or None
     # A main branch at or below the 580 legacy series is a stale answer
-    # (580 moved to the legacy list with the 590/595 release) — drop it so
-    # the next source is asked instead of recommending it to every card.
     for key in ("production", "new_feature", "beta"):
-        if result[key] and _series(result[key]) <= _LEGACY_CEILING:
-            result[key] = None
-
-    # Fallback source of the latest production version
-    if not result["production"]:
-        try:
-            m = re.search(_VER_RE, _http_get(LATEST_TXT_URL, timeout))
-            if m and _series(m.group(1)) > _LEGACY_CEILING:
-                result["production"] = m.group(1)
-                result["online"] = True
-        except Exception:
-            pass
-
-    # The 580 branch (the last one for Maxwell/Pascal/Volta) is still updated
-    # but the unix page may not list it among the legacy entries — fetch the
-    # newest 580.xx from the official archive so owners of those cards get
-    # a current recommendation, not a frozen fallback.
-    if result["online"] and not any(
-            v.split(".")[0] == "580" for v in result["legacy"]):
-        ver = _archive_latest(580, timeout)
-        if ver:
-            result["legacy"].insert(0, ver)
-
-    # The page lists ever fewer legacy branches (2026-07: only 470.xx) —
-    # fill in the missing SERIES from the fallbacks, so Fermi/Tesla owners
-    # still see their branch; series found online are left untouched.
-    known = {v.split(".")[0] for v in result["legacy"]}
-    for fv in FALLBACK_VERSIONS["legacy"]:
-        if fv.split(".")[0] not in known:
-            result["legacy"].append(fv)
-    # newest series first — the display order in the GUI list
-    result["legacy"].sort(key=lambda v: int(v.split(".")[0]), reverse=True)
-
-    # Final fallback — versions hardcoded in the program
-    if not result["production"]:
-        result["production"] = FALLBACK_VERSIONS["production"]
-
-    # The lookup service keeps answering "Beta" with a months-old 595.45.04
-    # after the branch went to production — a beta or new feature release
-    # that is not newer than production is no choice at all, only clutter.
+        if labels[key] and _series(labels[key]) <= _LEGACY_CEILING:
+            labels[key] = None
+    # The service keeps answering "Beta" with a months-old 595.45.04 (and on
+    # 2026-11-20 "New Feature" with 615 under Production 620) — a release not
+    # newer than Production is no longer that branch.
     for key in ("new_feature", "beta"):
-        if result[key] and result["production"] and not is_newer(
-                result[key], result["production"]):
-            result[key] = None
-    return result
+        if labels[key] and labels["production"] and not is_newer(
+                labels[key], labels["production"]):
+            labels[key] = None
+    return labels
+
+
+def build_series(versions: list[str], labels: dict) -> list[dict]:
+    """Groups versions into series (newest first) and labels them.
+
+    Each entry: {"seria": "620", "wersje": [newest, …], "etykieta":
+    "production" | "new_feature" | "beta" | "legacy" | ""}. A labelled
+    version missing from the archive (fresh release, archive not updated
+    yet) is added to its series, so the label never points at nothing.
+    """
+    vers = set(versions)
+    for key in ("production", "new_feature", "beta", "legacy"):
+        if labels.get(key):
+            vers.add(labels[key])
+    groups: dict[str, list[str]] = {}
+    for v in sorted(vers, key=_key, reverse=True):
+        groups.setdefault(v.split(".")[0], []).append(v)
+
+    def series_of(key: str) -> str:
+        return labels[key].split(".")[0] if labels.get(key) else ""
+
+    names = {series_of("legacy"): "legacy"}
+    names.update({s: "legacy" for s in LEGACY_SERIES})
+    # Order matters: a series named twice keeps the most stable name
+    for key in ("beta", "new_feature", "production"):
+        if series_of(key):
+            names[series_of(key)] = key
+    names.pop("", None)
+    return [{"seria": s, "wersje": w, "etykieta": names.get(s, "")}
+            for s, w in sorted(groups.items(), key=lambda x: int(x[0]), reverse=True)]
+
+
+def _load_cache() -> dict | None:
+    try:
+        data = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data.get("wersje"), list) and data["wersje"]:
+            return data
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def _save_cache(versions: list[str], labels: dict) -> None:
+    try:
+        CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CACHE_FILE.write_text(json.dumps(
+            {"data": date.today().isoformat(), "wersje": versions,
+             "etykiety": labels}, indent=1), encoding="utf-8")
+    except OSError:
+        pass  # no cache is no reason to fail the version list
+
+
+def fetch_run_versions(timeout: int = 15) -> dict:
+    """The .run version list: archive → cache → fallbacks, labelled by the service.
+
+    Returns {"serie": [build_series entries], "production": newest version of
+    the Production series or None, "beta": the beta version or None,
+    "online": bool (archive fetched now), "z_pamieci": ISO date of the cached
+    list in use or ""}.
+    """
+    labels = fetch_labels(timeout)
+    versions: list[str] = []
+    online = False
+    cached = ""
+    try:
+        versions = parse_archive(_http_get(ARCHIVE_URL, timeout))
+        online = bool(versions)
+    except Exception:
+        pass  # no internet / archive unreachable — the cache below
+
+    if online:
+        if not labels["production"]:
+            # Service down — keep the labels from the last good fetch, but
+            # only those still present in today's archive
+            old = (_load_cache() or {}).get("etykiety") or {}
+            labels = {k: (old.get(k) if old.get(k) in versions else None)
+                      for k in labels}
+        _save_cache(versions, labels)
+    else:
+        data = _load_cache()
+        if data:
+            versions = parse_archive("".join(
+                f"href='{v}/'" for v in data["wersje"] if isinstance(v, str)))
+            cached = str(data.get("data", ""))
+            if not labels["production"]:
+                old = data.get("etykiety") or {}
+                labels = {k: old.get(k) for k in labels}
+        if not versions:
+            versions = list(FALLBACK_VERSIONS)
+
+    series = build_series(versions, labels)
+    prod = next((s["wersje"][0] for s in series if s["etykieta"] == "production"), None)
+    return {"serie": series, "production": prod, "beta": labels.get("beta"),
+            "online": online, "z_pamieci": cached}
 
 
 def nvidia_repo_url(distro: DistroInfo) -> str:
@@ -298,6 +318,21 @@ def open_module_flag(version: str) -> str:
     if major >= 515:
         return " -m=kernel-open"
     return ""
+
+
+def closed_module_flag(version: str) -> str:
+    """The .run installer flag that forces the proprietary kernel modules.
+
+    Since 560 the installer picks the OPEN flavor by default (README
+    "kernel_open": "will default to the open flavor"), so leaving the flag
+    out when the user cleared the open-modules box still installed open
+    modules. Older installers default to proprietary — no flag needed there.
+    """
+    try:
+        major = int(version.split(".")[0])
+    except (ValueError, IndexError):
+        return ""
+    return " --kernel-module-type=proprietary" if major >= 560 else ""
 
 
 def is_newer(available: str, installed: str) -> bool:
@@ -450,6 +485,33 @@ def _nvidia_repo_latest(distro: DistroInfo, timeout: int = 15) -> str:
     return ""
 
 
+def debian_policy_version(policy: str) -> str:
+    """The newest nvidia-driver version offered by Debian's own repositories.
+
+    Read from the version table of `apt-cache policy`, not from the
+    candidate: once the NVIDIA repository is added it ships its own
+    "nvidia-driver" (615.x), which becomes the candidate — and the Debian
+    source was then labelled with the NVIDIA version (Debian 13, 2026-10-29).
+    A version counts only if some source line is neither the NVIDIA repo nor
+    /var/lib/dpkg/status (an installed package). The table is sorted from the
+    newest, so the first match wins. Empty = Debian offers no version (the
+    non-free section is not enabled yet).
+    """
+    version = ""
+    for line in policy.splitlines():
+        m = re.match(r"^\s*(?:\*\*\*)?\s+(\d\S*)\s+-?\d+\s*$", line)
+        if m:
+            version = m.group(1)
+            continue
+        src = re.match(r"^\s+-?\d+\s+(\S+)", line)
+        if version and src:
+            origin = src.group(1)
+            if "developer.download.nvidia.com" not in origin and \
+                    origin != "/var/lib/dpkg/status":
+                return version
+    return ""
+
+
 def _debian_repo_versions(distro: DistroInfo) -> list[dict]:
     """Plain Debian: two sources — the non-free section and the official NVIDIA repo.
 
@@ -458,13 +520,10 @@ def _debian_repo_versions(distro: DistroInfo) -> list[dict]:
     Which source is recommended is decided by the GUI based on the card.
     """
     code, out, _ = run(["apt-cache", "policy", "nvidia-driver"], timeout=20)
-    m = re.search(r"(?:Candidate|Kandydująca)\s*:\s*(\S+)", out) if code == 0 else None
-    # No candidate is "(none)" / "(brak)" — depending on the system language
-    if m and not m.group(1).startswith("("):
-        debian_ver = m.group(1)
-    else:
+    debian_ver = debian_policy_version(out) if code == 0 else ""
+    if not debian_ver:
         # The non-free section is not enabled yet — it will be during installation
-        debian_ver = "najnowsza z non-free (sekcja zostanie włączona automatycznie)"
+        debian_ver = "non-free — sekcja zostanie włączona"
 
     nvidia_ver = _nvidia_repo_latest(distro)
     return [
@@ -477,7 +536,7 @@ def _debian_repo_versions(distro: DistroInfo) -> list[dict]:
         {
             "pakiet": "nvidia-open",
             "wersja": nvidia_ver
-            or "najnowsza (repozytorium zostanie dodane automatycznie)",
+            or "repozytorium zostanie dodane",
             "zalecany": False,
             "zrodlo": "nvidia",
         },

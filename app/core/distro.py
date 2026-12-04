@@ -5,6 +5,7 @@ The program groups distributions into three families, because within a family
 the driver installation works the same way:
   - arch   → Arch Linux, CachyOS, EndeavourOS          (pacman, mkinitcpio/dracut)
   - fedora → Fedora 44, Nobara 43                      (dnf, dracut)
+             (RHEL and its rebuilds are deliberately NOT in this family)
   - debian → Debian, Kubuntu 26.04 LTS, Mint 22.3      (apt, update-initramfs)
   - suse   → openSUSE Tumbleweed, Leap                 (zypper, dracut)
 """
@@ -13,7 +14,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from .utils import is_linux, read_file
+from .utils import is_linux, read_file, run
 
 # initramfs rebuild command specific to each family.
 # The arch family has no single generator: plain Arch and CachyOS use
@@ -78,6 +79,12 @@ def _parse_os_release(text: str) -> dict:
     return data
 
 
+def _has_fedora_macro() -> bool:
+    """Whether rpm expands %fedora to a release number (Fedora and derivatives)."""
+    code, out, _ = run(["rpm", "-E", "%fedora"])
+    return code == 0 and out.strip().isdigit()
+
+
 def detect_distro() -> DistroInfo:
     """Detects the distribution. On other systems returns preview mode."""
     if not is_linux():
@@ -92,7 +99,15 @@ def detect_distro() -> DistroInfo:
     if "arch" in ids:
         family = "arch"
     elif ids & {"fedora", "rhel", "centos"}:
-        family = "fedora"
+        # RHEL, Rocky, Alma, CentOS Stream share the rpm world (Rocky/Alma
+        # even declare ID_LIKE="rhel centos fedora"), but the Fedora path does
+        # not fit them: `rpm -E %fedora` stays unexpanded there, so the
+        # RPMFusion URL is broken and the installation fails later. Decided by
+        # the actual system state, not by name (CLAUDE.md rule 1): a Fedora
+        # derivative (Nobara) has the %fedora macro, an enterprise rebuild does
+        # not — it becomes unsupported (installation blocked) instead of
+        # running a half-working path. Plain Fedora skips the check.
+        family = "fedora" if distro_id == "fedora" or _has_fedora_macro() else ""
     elif ids & {"debian", "ubuntu"}:
         family = "debian"
     elif ids & {"suse", "opensuse", "opensuse-tumbleweed", "opensuse-leap"}:

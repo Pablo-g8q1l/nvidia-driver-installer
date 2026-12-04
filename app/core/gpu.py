@@ -312,6 +312,17 @@ def driver_bound(driver: str) -> bool:
         return False
 
 
+def _nvidia_module_type() -> str:
+    """Open or proprietary kernel module — by the module license.
+
+    The open module is "Dual MIT/GPL", the proprietary one "NVIDIA". Used on
+    both detection paths: before, the path without a working nvidia-smi
+    called every loaded module "proprietary", open ones included.
+    """
+    _, lic, _ = run(["modinfo", "-F", "license", "nvidia"])
+    return "open-kernel" if "MIT" in lic.upper() else "proprietary"
+
+
 def detect_installed_driver() -> dict:
     """Detects the installed NVIDIA driver.
 
@@ -332,16 +343,14 @@ def detect_installed_driver() -> dict:
     )
     if code == 0 and out:
         result["wersja"] = out.splitlines()[0].strip()
-        # The module license distinguishes the open module (MIT/GPL) from the proprietary one
-        _, lic, _ = run(["modinfo", "-F", "license", "nvidia"])
-        result["typ"] = "open-kernel" if "MIT" in lic.upper() else "proprietary"
+        result["typ"] = _nvidia_module_type()
         # The nvidia-uninstall file exists only after installation from a .run file
         result["zrodlo"] = "plik .run" if which("nvidia-uninstall") else "repozytorium"
         return result
 
     # Version from the module when nvidia-smi doesn't work but the module is in the kernel
     if re.search(r"^nvidia\s", modules, re.M):
-        result["typ"] = "proprietary"
+        result["typ"] = _nvidia_module_type()
         result["wersja"] = read_file("/sys/module/nvidia/version").strip()
         result["zrodlo"] = "plik .run" if which("nvidia-uninstall") else "repozytorium"
         return result

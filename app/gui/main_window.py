@@ -14,7 +14,7 @@ from app.gui.page_diagnostics import DiagnosticsPage
 from app.gui.page_history import HistoryPage
 from app.gui.page_install import InstallPage
 from app.gui.page_monitor import MonitorPage
-from app.gui.page_settings import SettingsPage
+from app.gui.page_settings import APP_VERSION, SettingsPage
 from app.i18n import tr
 
 
@@ -37,10 +37,28 @@ class MainWindow(QMainWindow):
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
         self._cfg = cfg
+        # set when the window closes to restart the program (see main.py)
+        self.restart_requested = False
         self.setWindowTitle("NVIDIA Driver Installer")
-        self.resize(1000, 720)
         self._build_ui()
+        self._initial_size()
         self._start_detection()
+
+    def _initial_size(self) -> None:
+        """Starts with some room above the layout's minimum height.
+
+        The Installation page fills in a second after the window appears
+        (detected versions, card architecture) and its descriptions may wrap
+        to a second line — at the bare minimum the window then visibly grew
+        (CachyOS, 2026-12-04). Never taller than the screen's free area.
+        """
+        hint = self.minimumSizeHint()
+        width, height = max(1000, hint.width()), hint.height() + 60
+        screen = self.screen()
+        if screen is not None:
+            free = screen.availableGeometry()
+            width, height = min(width, free.width()), min(height, free.height())
+        self.resize(width, height)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -68,7 +86,12 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout()
         right.setContentsMargins(16, 12, 16, 12)
 
-        self.lbl_header = QLabel("NVIDIA Driver Installer")
+        # Name + version (APP_VERSION — one place to bump on release); the
+        # version smaller and grey, readable in both themes
+        self.lbl_header = QLabel(
+            "NVIDIA Driver Installer"
+            f'&nbsp;&nbsp;<span style="font-size:13px; font-weight:normal;'
+            f' color:#8a8f98;">v{APP_VERSION}</span>')
         self.lbl_header.setObjectName("header")
         right.addWidget(self.lbl_header)
 
@@ -93,6 +116,8 @@ class MainWindow(QMainWindow):
 
         # After a successful installation we refresh the system information
         self.page_install.sig_system_changed.connect(self._start_detection)
+        self.page_install.sig_install_running.connect(self.page_diag.set_install_running)
+        self.page_settings.sig_restart_requested.connect(self._restart_program)
 
         self.statusBar().showMessage(tr("Wykrywanie systemu..."))
 
@@ -110,6 +135,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{distro.name}  |  {gpu_txt}")
 
     # ------------------------------------------------------------- closing
+    def _restart_program(self) -> None:
+        """Closes the window the normal way; main.py then starts the program
+        again. closeEvent may refuse (installation or key enrollment running)
+        — then nothing restarts."""
+        self.restart_requested = True
+        if not self.close():
+            self.restart_requested = False
+
     def closeEvent(self, event) -> None:  # noqa: N802 — Qt API
         """Stops the monitor thread before the window closes.
 
@@ -124,6 +157,16 @@ class MainWindow(QMainWindow):
                 tr("Trwa instalacja sterownika. Zamknięcie programu teraz"
                    " przerwałoby ją w połowie i mogło uszkodzić pakiety"
                    " systemu. Poczekaj na jej zakończenie."),
+            )
+            event.ignore()
+            return
+        if self.page_diag.is_enrolling():
+            # the same pipe as the installation: the enrollment script would
+            # die half-way, possibly with the key imported but unreported
+            QMessageBox.warning(
+                self, tr("Zgłaszanie klucza w toku"),
+                tr("Trwa zgłaszanie klucza do Secure Boot. Poczekaj na jego"
+                   " zakończenie, zanim zamkniesz program."),
             )
             event.ignore()
             return

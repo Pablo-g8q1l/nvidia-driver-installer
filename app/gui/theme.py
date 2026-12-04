@@ -138,6 +138,18 @@ QCheckBox::indicator:disabled {{
     border-color: {c['border']};
     background-color: {c['bg_alt']};
 }}
+/* Checked but locked (e.g. open modules forced on RTX 50xx): the plain
+   :disabled rule above hid the fill, so a forced "on" looked empty */
+QRadioButton::indicator:checked:disabled {{
+    border-color: {c['fg_dim']};
+    background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
+        stop:0 {c['fg_dim']}, stop:0.55 {c['fg_dim']},
+        stop:0.62 {c['bg_alt']}, stop:1 {c['bg_alt']});
+}}
+QCheckBox::indicator:checked:disabled {{
+    background-color: {c['fg_dim']};
+    border-color: {c['fg_dim']};
+}}
 
 /* Installation method frame — highlights the whole row of the selected method */
 QFrame#methodRow {{
