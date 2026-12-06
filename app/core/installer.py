@@ -977,6 +977,43 @@ def _mok_enroll_step(password_hash: str, akmods: bool = False,
 _UBUNTU_DRIVER_RE = re.compile(r"^nvidia-driver-[0-9]+(-server)?(-open)?$")
 
 
+# Which package owns a file. Ubuntu packages record module paths both ways:
+# the kernel's own as /usr/lib/modules/…, linux-modules-nvidia-* as
+# /lib/modules/… — and `dpkg -S` matches only the recorded form.
+_NV_OWNER_FUNC = (
+    'nv_owner() { dpkg -S "$1" 2>/dev/null || dpkg -S "/usr${1#/usr}" 2>/dev/null'
+    ' || dpkg -S "${1#/usr}" 2>/dev/null; }'
+)
+
+
+def _orphan_nvidia_modules(root: str = "/lib/modules",
+                           backup: str = "/var/backups/nvidia-installer/osierocone-moduly") -> str:
+    """Move aside nvidia modules in the kernel trees that no package owns.
+
+    `dkms remove` (run by nvidia-uninstall) puts back the module it set aside
+    when the .run driver went in. When that was a linux-modules-nvidia module
+    of another branch whose package is gone by now, it comes back as an
+    orphan next to the freshly installed one: depmod picks the old one, the
+    kernel loads 615 while the libraries are 620 — "Driver/library version
+    mismatch" and kwin crashing at the login screen (Kubuntu 26.10,
+    2026-12-06). Only files with no owning package move, into `backup`
+    (nothing is deleted); on a healthy system the loop finds nothing.
+    """
+    return (
+        "NV_ORPHAN_KVERS=\"\"\n"
+        "while IFS= read -r f; do\n"
+        '  nv_owner "$f" >/dev/null && continue\n'
+        f'  k="${{f#{root}/}}"; k="${{k%%/*}}"\n'
+        f'  d="{backup}/$k/$(dirname "${{f#{root}/$k/}}")"\n'
+        '  mkdir -p "$d" && mv -f "$f" "$d/" && echo "Orphaned module moved aside: $f -> $d/"\n'
+        '  rmdir "$(dirname "$f")" 2>/dev/null\n'
+        '  case " $NV_ORPHAN_KVERS " in *" $k "*) ;; *) NV_ORPHAN_KVERS="$NV_ORPHAN_KVERS $k" ;; esac\n'
+        f"done < <(find -H {root} -path '{root}/*/kernel/*' -regextype posix-extended"
+        " -regex '.*/nvidia(-(drm|modeset|uvm|peermem))?\\.ko(\\.(zst|xz|gz))?' 2>/dev/null)\n"
+        'for k in $NV_ORPHAN_KVERS; do depmod -a "$k"; done\n'
+    )
+
+
 def _ubuntu_signed_install(pkg: str, required: bool = True) -> tuple[str, str]:
     """Canonical-signed modules for `pkg`.
 
@@ -997,18 +1034,40 @@ def _ubuntu_signed_install(pkg: str, required: bool = True) -> tuple[str, str]:
     branch = pkg[len("nvidia-driver-"):]
     dkms = "nvidia-dkms-" + branch
     prefix = f"linux-modules-nvidia-{branch}-"
-    detect = (
-        "NV_MODS=\"$(python3 -c 'import sys, apt_pkg\n"
+    # Line 1: the modules package for `pkg`. Line 2 (Secure Boot only): the
+    # series on this system that do have signed modules — the error names
+    # them, so a list that went stale between opening the program and the
+    # installation (615-open, 2026-12-06) still tells what to pick.
+    probe = (
+        "import sys, re, apt_pkg\n"
         "from UbuntuDrivers import detect\n"
         "apt_pkg.init()\n"
-        "print(detect.get_linux_modules_metapackage(apt_pkg.Cache(None), sys.argv[1]) or \"\")'"
-        f" {pkg} 2>/dev/null)\"\n"
+        "c = apt_pkg.Cache(None)\n"
+        "m = lambda p: detect.get_linux_modules_metapackage(c, p) or \"\"\n"
+        "print(m(sys.argv[1]))\n"
+    )
+    if required:
+        probe += (
+            "ok = [p.name for p in c.packages if p.has_versions"
+            " and re.fullmatch(r\"nvidia-driver-[0-9]+(-open)?\", p.name)"
+            " and m(p.name).startswith(\"linux-modules-nvidia-\")]\n"
+            "ok.sort(key=lambda n: (-int(re.search(r\"[0-9]+\", n).group(0)), n))\n"
+            "print(\", \".join(n[len(\"nvidia-driver-\"):] for n in ok))\n"
+        )
+    detect = (
+        f"NV_PROBE=\"$(python3 -c '{probe}' {pkg} 2>/dev/null)\"\n"
+        'NV_MODS="$(printf \'%s\\n\' "$NV_PROBE" | sed -n 1p)"\n'
         'case "$NV_MODS" in\n'
         '  linux-modules-nvidia-*) ;;\n'
     )
     if required:
-        detect += ('  *) error "Brak modułów podpisanych przez Canonical dla tego jądra'
-                   ' — wyłącz Secure Boot albo użyj jądra Ubuntu ($(uname -r))" ;;\n')
+        detect += (
+            '  *) NV_OK="$(printf \'%s\\n\' "$NV_PROBE" | sed -n 2p)"\n'
+            '     [ -n "$NV_OK" ] && error "Ta seria nie ma modułów podpisanych przez'
+            ' Canonical — przy Secure Boot wybierz inną albo wyłącz Secure Boot'
+            ' (podpisane mają: $NV_OK)"\n'
+            '     error "Brak modułów podpisanych przez Canonical dla tego jądra'
+            ' — wyłącz Secure Boot albo użyj jądra Ubuntu ($(uname -r))" ;;\n')
     else:
         detect += '  *) NV_MODS="" ;;\n'
     detect += 'esac\n'
@@ -1027,12 +1086,23 @@ def _ubuntu_signed_install(pkg: str, required: bool = True) -> tuple[str, str]:
         'if [ "$NV_KVER" != "$(uname -r)" ]; then\n'
         '  echo "Signed modules are for kernel $NV_KVER (running: $(uname -r)) — it starts after the restart"\n'
         'fi\n'
-        'NV_FILE="$(modinfo -k "$NV_KVER" -n nvidia 2>/dev/null)"\n'
+        + _NV_OWNER_FUNC + "\n"
+        + _orphan_nvidia_modules()
+        + 'NV_FILE="$(modinfo -k "$NV_KVER" -n nvidia 2>/dev/null)"\n'
         'echo "Module nvidia: $NV_FILE"\n'
         'case "$NV_FILE" in\n'
         '  ""|*/updates/dkms/*) error "Moduł nvidia nie pochodzi z pakietu podpisanego'
         ' przez Canonical ($NV_FILE)" ;;\n'
         "esac\n"
+        # the module must come from THIS branch's package for that kernel —
+        # any other nvidia.ko (an older branch, a leftover) means the kernel
+        # and the libraries would not match after the restart
+        'NV_OWNER="$(nv_owner "$NV_FILE" | head -n1 | cut -d: -f1)"\n'
+        f'if [ "$NV_OWNER" != "{prefix}$NV_KVER" ]; then\n'
+        '  error "Jądro załadowałoby moduł nvidia z innego pakietu niż instalowany'
+        f' — sterownik nie działałby po restarcie ($NV_FILE, pakiet: ${{NV_OWNER:-żaden}},'
+        f' oczekiwany: {prefix}$NV_KVER)"\n'
+        "fi\n"
         'echo "Signed by: $(modinfo -k "$NV_KVER" -F signer nvidia 2>/dev/null)"'
     )
     if required:

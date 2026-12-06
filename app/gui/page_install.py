@@ -7,8 +7,9 @@ import re
 import subprocess
 
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox,
+    QButtonGroup, QCheckBox, QComboBox, QFrame, QStyledItemDelegate, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QMessageBox, QProgressBar,
     QPushButton, QRadioButton, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -181,6 +182,10 @@ class InstallPage(QWidget):
         self.combo_repo = QComboBox()
         self.combo_repo.setVisible(False)
         self.combo_repo.setMinimumWidth(280)
+        # The default popup delegate draws entries as menu items, and the
+        # theme's one text colour then wins over a locked entry's grey —
+        # this one honours the per-entry ForegroundRole set below
+        self.combo_repo.setItemDelegate(QStyledItemDelegate(self.combo_repo))
         # On plain Debian the list selects the source (Debian / NVIDIA repo),
         # which determines the availability of open kernel modules
         self.combo_repo.currentIndexChanged.connect(self._update_open_checkbox)
@@ -435,6 +440,13 @@ class InstallPage(QWidget):
                 # is false and the list looks exactly as before.
                 blackwell = any(is_blackwell_or_newer(g.name, g.pci_id)
                                 for g in gpus)
+                # Secure Boot: only packages with Canonical-signed modules for
+                # this kernel install (_ubuntu_signed_install stops the rest),
+                # so the others are locked here instead of failing later
+                # (615-open, Kubuntu 26.10, 2026-12-06). Off: every package
+                # installs, the unsigned ones with DKMS — said beside them.
+                # "podpisane" None (could not be told) changes nothing.
+                sb = secure_boot_enabled()
                 wybrano = False
                 for rv in repo_versions:
                     pakiet = rv["pakiet"]
@@ -458,26 +470,52 @@ class InstallPage(QWidget):
                     # Version first: when the series predates the card, the
                     # module type is beside the point and both variants of the
                     # pair should give the same reason
+                    bez_podpisu = rv.get("podpisane") is False
+                    zablokowany = sb and bez_podpisu
                     if zastary:
                         label += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
                     elif zamkniety:
                         label += "  ⚠ " + tr("(nie obsługuje RTX 50xx)")
+                    elif zablokowany:
+                        label += "  ⚠ " + tr("(bez podpisu Canonical)")
                     elif rv["zalecany"]:
                         label += " ★ " + tr("(zalecany)")
                     elif cap and m and int(m.group(0)) > cap:
                         label += "  ⚠ " + tr("(nie obsługuje Twojej karty)")
+                    if bez_podpisu and not sb:
+                        label += "  · DKMS"
                     self.combo_repo.addItem(label, pakiet)
-                    if rv["zalecany"] and not zamkniety:
+                    if zablokowany:
+                        idx = self.combo_repo.count() - 1
+                        self.combo_repo.model().item(idx).setEnabled(False)
+                        # the theme gives every widget one text colour, so a
+                        # disabled entry looked like the rest — grey it here
+                        # (mid grey reads on both the dark and light theme)
+                        self.combo_repo.setItemData(
+                            idx, QColor("#8a8a8a"), Qt.ItemDataRole.ForegroundRole)
+                        self.combo_repo.setItemData(
+                            idx,
+                            tr("Secure Boot jest włączony, a dla tej serii nie ma"
+                               " modułów jądra podpisanych przez Canonical — wybierz"
+                               " inną albo wyłącz Secure Boot."),
+                            Qt.ItemDataRole.ToolTipRole,
+                        )
+                    if rv["zalecany"] and not zamkniety and not zablokowany:
                         self.combo_repo.setCurrentIndex(self.combo_repo.count() - 1)
                         wybrano = True
-                # ubuntu-drivers recommended a closed variant (or recommended
-                # nothing) on a card that needs open — fall back to the first
-                # open package on the list instead of leaving the closed one
-                if blackwell and not wybrano:
+                # ubuntu-drivers recommended a package that cannot go in here
+                # (closed on a card that needs open, unsigned under Secure
+                # Boot) or nothing — the first package on the list (newest)
+                # that can, instead of leaving the locked one selected
+                if not wybrano and (blackwell or sb):
                     for i in range(self.combo_repo.count()):
-                        if str(self.combo_repo.itemData(i)).endswith("-open"):
-                            self.combo_repo.setCurrentIndex(i)
-                            break
+                        if not self.combo_repo.model().item(i).isEnabled():
+                            continue
+                        if blackwell and not str(
+                                self.combo_repo.itemData(i)).endswith("-open"):
+                            continue
+                        self.combo_repo.setCurrentIndex(i)
+                        break
             elif (
                 distro and distro.family == "debian" and len(repo_versions) > 1
             ):

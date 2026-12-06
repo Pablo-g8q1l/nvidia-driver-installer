@@ -596,6 +596,7 @@ def _ubuntu_repo_versions() -> list[dict]:
     # at a newer driver: nvidia-driver-535 → 580.178.04), and the other
     # families already show a real version here.
     kandydaci = _apt_candidates(pkgs)
+    podpisane = ubuntu_signed_modules(pkgs)
     wyniki = []
     for p in pkgs:
         seria = re.search(r"\d+", p).group(0)
@@ -608,9 +609,56 @@ def _ubuntu_repo_versions() -> list[dict]:
                 "pakiet": p,
                 "wersja": wersja,
                 "zalecany": p == recommended,
+                # True / False: Canonical-signed modules for the running
+                # kernel's flavour or not; None: could not be told
+                "podpisane": podpisane.get(p),
             }
         )
     return _bez_powtorek(wyniki)
+
+
+# Which driver packages have kernel modules prebuilt and signed by Canonical
+# (linux-modules-nvidia-*) — the same function the installation uses
+# (installer._ubuntu_signed_install), asked once for the whole list. Under
+# Secure Boot only those can be installed: on Kubuntu 26.10 with kernel
+# 7.3.0-11 only 580, 580-open, 620-open (and -server) had them, and picking
+# 615-open stopped the installation with an error (2026-12-06). System
+# python3 with -I: apt_pkg and UbuntuDrivers live there, not in the program.
+_SIGNED_PROBE = (
+    "import sys, apt_pkg\n"
+    "from UbuntuDrivers import detect\n"
+    "apt_pkg.init()\n"
+    "c = apt_pkg.Cache(None)\n"
+    "for p in sys.argv[1:]:\n"
+    "    print(p, detect.get_linux_modules_metapackage(c, p) or '-')\n"
+)
+
+
+def parse_signed_probe(out: str, pkgs: list[str]) -> dict[str, bool]:
+    """{package: has signed modules} from _SIGNED_PROBE's output.
+
+    A dkms fallback (nvidia-dkms-*) or nothing means no; packages missing
+    from the output stay unknown (absent from the result).
+    """
+    wynik: dict[str, bool] = {}
+    for linia in out.splitlines():
+        czesci = linia.split()
+        if len(czesci) == 2 and czesci[0] in pkgs:
+            wynik[czesci[0]] = czesci[1].startswith("linux-modules-nvidia-")
+    return wynik
+
+
+def ubuntu_signed_modules(pkgs: list[str]) -> dict[str, bool]:
+    """Ubuntu family: which of `pkgs` have Canonical-signed modules.
+
+    Empty when it cannot be told (no ubuntu-drivers-common, a broken apt
+    cache) — the list then looks exactly as before.
+    """
+    if not pkgs:
+        return {}
+    code, out, _ = run(["/usr/bin/python3", "-I", "-c", _SIGNED_PROBE, *pkgs],
+                       timeout=60)
+    return parse_signed_probe(out, pkgs) if code == 0 else {}
 
 
 def _bez_powtorek(wpisy: list[dict]) -> list[dict]:
@@ -620,13 +668,16 @@ def _bez_powtorek(wpisy: list[dict]) -> list[dict]:
     (nvidia-driver-535 → 580.178.04), so several entries can differ only by
     a name that apt itself treats as an alias. One per version and module
     variant is enough. Kept, in order: the package ubuntu-drivers recommends,
-    then the one whose series matches the version, then the first on the list
+    then one with Canonical-signed modules, then the one whose series
+    matches the version, then the first on the list
     (newest name). The input order is preserved.
     """
-    def _ranga(w: dict) -> tuple[int, int]:
+    def _ranga(w: dict) -> tuple[int, int, int]:
         seria = re.search(r"\d+", w["pakiet"]).group(0)
         return (
             0 if w["zalecany"] else 1,
+            # an alias with signed modules beats one without (Secure Boot)
+            0 if w.get("podpisane") else 1,
             0 if w["wersja"].startswith(seria + ".") else 1,
         )
 

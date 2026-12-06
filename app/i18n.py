@@ -179,8 +179,18 @@ _EN = {
         'Installing the driver with modules signed by Canonical',
     'Brak modułów podpisanych przez Canonical dla tego jądra — wyłącz Secure Boot albo użyj jądra Ubuntu':
         'No Canonical-signed modules for this kernel — disable Secure Boot or use an Ubuntu kernel',
+    'Ta seria nie ma modułów podpisanych przez Canonical — przy Secure Boot wybierz inną albo wyłącz Secure Boot':
+        'This series has no Canonical-signed modules — with Secure Boot on, pick another one or disable Secure Boot',
+    'podpisane mają:':
+        'signed modules in:',
+    '(bez podpisu Canonical)':
+        '(not signed by Canonical)',
+    'Secure Boot jest włączony, a dla tej serii nie ma modułów jądra podpisanych przez Canonical — wybierz inną albo wyłącz Secure Boot.':
+        'Secure Boot is on and this series has no kernel modules signed by Canonical — pick another one or disable Secure Boot.',
     'Moduł nvidia nie pochodzi z pakietu podpisanego przez Canonical':
         'The nvidia module does not come from the Canonical-signed package',
+    'Jądro załadowałoby moduł nvidia z innego pakietu niż instalowany — sterownik nie działałby po restarcie':
+        'The kernel would load an nvidia module from a different package than the one being installed — the driver would not work after the restart',
     'Klucz sterownika czeka na potwierdzenie. Po restarcie, zanim uruchomi się system, pojawi się niebieski ekran MokManager (ma limit czasu — nie odchodź od komputera):\n\n1. Naciśnij dowolny klawisz.\n2. Wybierz „Enroll MOK”.\n3. Wybierz „Continue”.\n4. Wybierz „Yes”.\n5. Wpisz hasło ustalone wcześniej w programie (znaki się nie wyświetlają).\n6. Wybierz „Reboot”.':
         'The driver key is waiting for confirmation. After the restart, before the system starts, a blue MokManager screen appears (it times out — stay at the computer):\n\n1. Press any key.\n2. Choose "Enroll MOK".\n3. Choose "Continue".\n4. Choose "Yes".\n5. Type the password set earlier in the program (characters are not shown).\n6. Choose "Reboot".',
     'Jeśli ten ekran minie, klucz nie zostanie zaufany i moduł nvidia się nie załaduje — zobaczysz czarny ekran albo pulpit bez przyspieszenia grafiki. Wtedy wyłącz Secure Boot w UEFI, uruchom system, zgłoś klucz ponownie w Diagnostyce i po potwierdzeniu włącz Secure Boot.':

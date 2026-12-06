@@ -101,6 +101,9 @@ QComboBox QAbstractItemView {{
     selection-background-color: {ACCENT};
     selection-color: {c['selection_fg']};
 }}
+/* Lists with a plain item delegate (the repository list — it greys locked
+   entries): the same row height as the default menu-style popup */
+QComboBox QAbstractItemView::item {{ min-height: 24px; padding: 0 4px; }}
 QRadioButton, QCheckBox {{ background: transparent; spacing: 8px; }}
 QRadioButton:disabled, QCheckBox:disabled {{ color: {c['fg_dim']}; }}
 QRadioButton:checked {{ color: {ACCENT}; font-weight: bold; }}
